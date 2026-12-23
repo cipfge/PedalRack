@@ -3,6 +3,7 @@
 #include <juce_data_structures/juce_data_structures.h>
 
 #include "AudioEngine.h"
+#include "../DSP/DriveBlock.h"
 #include "../DSP/NamBlock.h"
 #include "../DSP/IRBlock.h"
 
@@ -10,7 +11,7 @@
 class Rack
 {
 public:
-    enum class Type { nam, ir };
+    enum class Type { nam, ir, overdrive, distortion };
     using Key = juce::String;
     struct Item
     {
@@ -20,6 +21,7 @@ public:
         bool bypass = false, lite = false, a2 = false, loading = false;
         juce::String status;
         std::shared_ptr<IRControls> ir;
+        std::shared_ptr<DriveControls> pedal;
     };
 
     explicit Rack(AudioEngine&);

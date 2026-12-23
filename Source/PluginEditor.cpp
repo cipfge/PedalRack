@@ -82,6 +82,8 @@ private:
     Rack& rack;
     Rack::Key selected, dragging;
     std::shared_ptr<IRControls> ir;
+    std::shared_ptr<DriveControls> pedal;
+    std::array<Slider, 3> pedalSliders;
     std::vector<Rack::Item> rows;
     Image amp, cabinet;
     int first = 0, drop = -1, tick = 0;
@@ -164,6 +166,8 @@ PluginEditor::View::View(PluginProcessor& p, Theme style)
     };
     load.onClick = [this]
     {
+        if (pedal)
+            return;
         chooser = std::make_unique<FileChooser>(ir ? "Choose an impulse response" : "Choose a NAM model",
                                                 File(), ir ? "*.wav" : "*.nam");
         chooser->launchAsync(FileBrowserComponent::openMode | FileBrowserComponent::canSelectFiles,
@@ -216,6 +220,26 @@ PluginEditor::View::View(PluginProcessor& p, Theme style)
             if (i == 0) params.gainDb = v;
             if (i == 1) params.lowCut = v < 20 ? 0.0f : v;
             if (i == 2) params.highCut = v < 1000 ? 0.0f : v;
+            changed();
+        };
+    }
+    for (size_t i = 0; i < pedalSliders.size(); ++i)
+    {
+        auto& slider = pedalSliders[i];
+        addAndMakeVisible(slider);
+        knob(slider);
+        slider.setBounds(400 + static_cast<int>(i) * 233, 444, 170, 181);
+        slider.setRange(i == 2 ? -60 : 0, i == 2 ? 12 : 100, 0.1);
+        slider.setTextValueSuffix(i == 2 ? " dB" : " %");
+        slider.setDoubleClickReturnValue(true, i == 0 ? 35 : i == 1 ? 50 : 0);
+        slider.onValueChange = [this, i]
+        {
+            if (!pedal)
+                return;
+            const auto v = static_cast<float>(pedalSliders[i].getValue());
+            if (i == 0) pedal->drive = v;
+            if (i == 1) pedal->tone = v;
+            if (i == 2) pedal->levelDb = v;
             changed();
         };
     }
@@ -338,10 +362,19 @@ void PluginEditor::View::refresh()
     const auto i = index();
     const auto* row = i >= 0 ? &rows[static_cast<size_t>(i)] : nullptr;
     ir = row ? row->ir : nullptr;
+    pedal = row ? row->pedal : nullptr;
+    for (size_t n = 0; n < pedalSliders.size(); ++n)
+    {
+        auto& slider = pedalSliders[n];
+        slider.setVisible(pedal != nullptr);
+        if (pedal && !slider.isMouseButtonDown())
+            slider.setValue(n == 0 ? pedal->drive.load() : n == 1 ? pedal->tone.load() : pedal->levelDb.load(),
+                            dontSendNotification);
+    }
     const bool space = rows.size() < SignalChain::capacity;
     prev.setVisible(first > 0);
     next.setVisible(first + 4 < count);
-    for (auto* b : { &load, &up, &down, &remove, &copy })
+    for (auto* b : { &up, &down, &remove, &copy })
         b->setVisible(row != nullptr);
     up.setEnabled(i > 0);
     down.setEnabled(i + 1 < count);
@@ -367,8 +400,9 @@ void PluginEditor::View::refresh()
             slider.setValue(n == 0 ? ir->gainDb.load() : n == 1 ? ir->lowCut.load() : ir->highCut.load(),
                             dontSendNotification);
     }
-    info.setVisible(row != nullptr);
-    if (row)
+    load.setVisible(row && !pedal);
+    info.setVisible(row && !pedal);
+    if (row && !pedal)
     {
         const auto filename = row->file.getFileName();
         load.setBounds(ir ? 270 : 550, 453, ir ? 270 : 490, 44);
@@ -386,7 +420,7 @@ void PluginEditor::View::refresh()
         info.setTooltip(detail);
     }
     const auto hz = owner.hostRate();
-    const auto latency = owner.getLatencySamples();
+    const auto latency = owner.engine.activeLatency();
     auto stats = String(hz / 1000, 1) + " kHz     |     " + String(owner.lastBufferSize())
         + " samples     |     " + String(1000.0 * latency / std::max(1.0, hz), 2)
         + " ms  (" + String(latency) + " samples)";
@@ -481,7 +515,9 @@ void PluginEditor::View::drawChain(Graphics& g)
         const auto* item = rows.empty() ? nullptr : &rows[static_cast<size_t>(i)];
         const bool cab = item ? item->ir != nullptr : i == 1;
         const bool active = item && item->key == selected;
-        const String label = cab ? "IR" : "NAM";
+        const bool drive = item && item->pedal;
+        const bool dist = drive && item->type == Rack::Type::distortion;
+        const String label = drive ? (dist ? "Distortion" : "Overdrive") : cab ? "IR" : "NAM";
         if (look.minimal)
         {
             const auto colour = active || drop == i ? look.accent() : RackLook::muted;
@@ -489,8 +525,12 @@ void PluginEditor::View::drawChain(Graphics& g)
             g.fillRoundedRectangle(box.toFloat(), 7);
             g.setColour(colour);
             g.drawRoundedRectangle(box.toFloat(), 7, active || drop == i ? 2.0f : 1.0f);
-            RackLook::drawModule(g, box.reduced(16, 0).withTrimmedTop(32).withTrimmedBottom(39),
-                                 cab, item && item->bypass ? RackLook::line : colour);
+            const auto icon = box.reduced(16, 0).withTrimmedTop(32).withTrimmedBottom(39);
+            const auto ink = item && item->bypass ? RackLook::line : colour;
+            if (drive)
+                look.drawPedal(g, icon, dist, ink, item->bypass);
+            else
+                RackLook::drawModule(g, icon, cab, ink);
             text(g, label, box.withTrimmedTop(144), 20);
             if (item)
                 look.power(g, powerBox(i).getCentre().toFloat(), !item->bypass);
@@ -506,7 +546,10 @@ void PluginEditor::View::drawChain(Graphics& g)
                 g.drawRoundedRectangle(art.toFloat(), 10, 2.5f);
             }
             g.setOpacity(item && item->bypass ? 0.32f : 1.0f);
-            g.drawImageWithin(cab ? cabinet : amp, cx - art.getWidth()/2 + 5, 84, art.getWidth()-10, 171,
+            if (drive)
+                look.drawPedal(g, art.reduced(8), dist, Colours::white, item->bypass);
+            else
+                g.drawImageWithin(cab ? cabinet : amp, cx - art.getWidth()/2 + 5, 84, art.getWidth()-10, 171,
                               RectanglePlacement::centred);
             g.setOpacity(1);
             if (item)
@@ -573,6 +616,19 @@ void PluginEditor::View::drawPanel(Graphics& g)
         }
         return;
     }
+    if (pedal)
+    {
+        const auto& row = rows[static_cast<size_t>(index())];
+        const bool dist = row.type == Rack::Type::distortion;
+        text(g, dist ? "DISTORTION" : "OVERDRIVE", { 102, 335, 388, 52 }, 24, Colours::white, Justification::centredLeft);
+        look.drawPedal(g, { 76, 412, 192, 220 }, dist, look.accent(), row.bypass);
+        g.setColour(RackLook::line);
+        g.drawVerticalLine(338, 415, 627);
+        constexpr std::array names { "Drive", "Tone", "Level" };
+        for (size_t i = 0; i < pedalSliders.size(); ++i)
+            text(g, names[i], pedalSliders[i].getBounds().withY(405).withHeight(36), 20);
+        return;
+    }
     text(g, ir ? "CABINET IR" : "NAM CAPTURE", { 102, 335, 388, 52 }, 24, Colours::white, Justification::centredLeft);
     g.setColour(RackLook::line);
     g.drawVerticalLine(89, 346, 376);
@@ -612,7 +668,8 @@ void PluginEditor::View::paint(Graphics& g)
     g.setColour(RackLook::line);
     g.drawHorizontalLine(56, 0, designWidth);
     text(g, "PEDALRACK", { 24, 2, 230, 50 }, 32, Colours::white, Justification::centredLeft, Font::bold | Font::italic);
-    text(g, rows.empty() ? "Drop a NAM or WAV file to start" : "Signal Chain", { 268, 2, 420, 50 }, 20);
+    text(g, rows.empty() ? "Drop a NAM or WAV file to start" : "Signal Chain", { 256, 2, 354, 50 }, 20);
+    text(g, "Theme", { 616, 8, 74, 40 }, 16, Colours::white, Justification::centredRight);
     text(g, mono.isVisible() ? "Stereo" : "Mono input", { 849, 8, mono.isVisible() ? 105 : 246, 40 },
          16, Colours::white, Justification::centredRight);
     drawChain(g);
@@ -628,10 +685,14 @@ void PluginEditor::View::showMenu(bool adding, bool front)
     {
         menu.addItem(1, "NAM Capture");
         menu.addItem(2, "Cabinet IR");
+        menu.addSeparator();
+        menu.addItem(8, "Overdrive");
+        menu.addItem(9, "Distortion");
     }
     else
     {
-        menu.addItem(3, "Load file...");
+        if (!pedal)
+            menu.addItem(3, "Load file...");
         menu.addItem(4, "Duplicate", copy.isEnabled());
         menu.addItem(5, "Move left", up.isEnabled());
         menu.addItem(6, "Move right", down.isEnabled());
@@ -647,6 +708,8 @@ void PluginEditor::View::showMenu(bool adding, bool front)
             {
                 case 1: safe->add(Rack::Type::nam, front); break;
                 case 2: safe->add(Rack::Type::ir, front); break;
+                case 8: safe->add(Rack::Type::overdrive, front); break;
+                case 9: safe->add(Rack::Type::distortion, front); break;
                 case 3: safe->load.triggerClick(); break;
                 case 4: safe->copy.triggerClick(); break;
                 case 5: safe->up.triggerClick(); break;
@@ -688,7 +751,7 @@ void PluginEditor::View::mouseDown(const MouseEvent& e)
 
 void PluginEditor::View::mouseDoubleClick(const MouseEvent&)
 {
-    if (dragging.isNotEmpty())
+    if (!pedal && dragging.isNotEmpty())
         load.triggerClick();
 }
 
@@ -729,7 +792,8 @@ void PluginEditor::View::filesDropped(const StringArray& files, int x, int y)
     const bool cab = file.hasFileExtension("wav");
     const auto i = y >= 330 ? index() : slotAt({ x, y });
     Rack::Key key;
-    if (i >= 0 && i < static_cast<int>(rows.size()) && (rows[static_cast<size_t>(i)].ir != nullptr) == cab)
+    if (i >= 0 && i < static_cast<int>(rows.size())
+        && rows[static_cast<size_t>(i)].type == (cab ? Rack::Type::ir : Rack::Type::nam))
         key = rows[static_cast<size_t>(i)].key;
     else
         key = rack.add(cab ? Rack::Type::ir : Rack::Type::nam, addBox(true).contains(x, y));

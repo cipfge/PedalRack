@@ -79,6 +79,7 @@ public:
     {
         transparency();
         dynamics();
+        pedals();
         editing();
         concurrentEdits();
         state();
@@ -111,6 +112,102 @@ private:
                         expect(f.engine.outputPeak(1) == 0);
                 }
             }
+    }
+
+    void pedals()
+    {
+        beginTest("Drive pedals, independent channels and latency-aligned bypass");
+        for (const bool hard : { false, true })
+        {
+            DriveBlock block(hard);
+            for (const auto rate : { 44100.0, 48000.0, 88200.0, 96000.0 })
+            {
+                for (const unsigned channels : { 1u, 2u })
+                {
+                    block.setBypassed(false);
+                    block.prepare({ rate, 257, channels });
+                    const auto delay = block.latencySamples();
+                    expect(delay > 0 && delay < 128);
+                    for (int frames : { 1, 17, 64, 257 })
+                    {
+                        Buffer data(static_cast<int>(channels), frames);
+                        data.clear();
+                        for (int n = 0; n < frames; ++n)
+                            data.setSample(0, n, 0.4f * std::sin(0.13f * n));
+                        block.process(ProcessingBlock::Audio(data));
+                        if (channels == 2)
+                            expect(data.getMagnitude(1, 0, frames) == 0);
+                        if (frames == 257)
+                            expect(data.getMagnitude(0, 0, frames) > 0.05f);
+                        for (int n = 0; n < frames; ++n)
+                            expect(std::isfinite(data.getSample(0, n)));
+                    }
+                    block.setBypassed(true);
+                    Buffer impulse(static_cast<int>(channels), 257);
+                    for (int i = 0; i < 24; ++i)
+                    {
+                        impulse.clear();
+                        block.process(ProcessingBlock::Audio(impulse));
+                    }
+                    impulse.clear();
+                    impulse.setSample(0, 0, 1);
+                    block.process(ProcessingBlock::Audio(impulse));
+                    for (int n = 0; n < 257; ++n)
+                        expectWithinAbsoluteError(impulse.getSample(0, n), n == delay ? 1.0f : 0.0f, 0.00001f);
+                }
+            }
+        }
+        beginTest("Drive, tone and level response");
+        for (const bool hard : { false, true })
+        {
+            DriveBlock block(hard);
+            block.prepare({ 48000, 512, 1 });
+            const auto response = [&](float drive, float tone, float db)
+            {
+                block.controls->drive = drive;
+                block.controls->tone = tone;
+                block.controls->levelDb = db;
+                block.reset();
+                Buffer audio(1, 512);
+                for (int n = 0; n < 512; ++n)
+                    audio.setSample(0, n, 0.1f * std::sin(juce::MathConstants<float>::halfPi * n));
+                block.process(ProcessingBlock::Audio(audio));
+                return audio.getRMSLevel(0, 256, 256);
+            };
+            const float loud = response(100, 100, 0);
+            expect(loud > response(0, 100, 0));
+            expect(loud > 2 * response(100, 0, 0));
+            expectWithinAbsoluteError(response(100, 100, -6), loud * juce::Decibels::decibelsToGain(-6.0f), 0.0001f);
+        }
+        beginTest("Pedal rack ordering, independent controls, persistence and latency");
+        PluginProcessor processor;
+        auto& rack = processor.rack;
+        rack.add(Rack::Type::distortion);
+        const auto key = rack.add(Rack::Type::overdrive, true);
+        auto od = rack.items().front().pedal;
+        od->drive = 78;
+        od->tone = 25;
+        od->levelDb = -6;
+        const auto copy = rack.duplicate(key);
+        od->drive = 12;
+        expect(rack.bypass(copy, true));
+        expect(rack.move(copy, 1));
+        expect(rack.restore(rack.save()));
+        const auto rows = rack.items();
+        expect(rows.size() == 3 && rows[0].pedal->drive == 12 && rows[1].type == Rack::Type::distortion
+               && rows[2].bypass && rows[2].pedal->drive == 78 && rows[2].pedal->tone == 25
+               && rows[2].pedal->levelDb == -6);
+        expect(!rack.load(key, juce::File::getCurrentWorkingDirectory().getChildFile("lstm.nam")));
+        processor.prepareToPlay(48000, 64);
+        DriveBlock reference(false);
+        reference.prepare({ 48000, 64, 2 });
+        expect(processor.getLatencySamples() == 3 * reference.latencySamples());
+        Buffer data(2, 513);
+        fill(data, 0.1f);
+        juce::MidiBuffer midi;
+        processor.processBlock(data, midi);
+        expect(data.getMagnitude(0, 0, 513) > 0);
+        expect(rack.remove(copy));
     }
 
     void dynamics()
@@ -399,12 +496,16 @@ int main(int argc, char** argv)
         const auto output = juce::File::getCurrentWorkingDirectory().getChildFile(argv[2]);
         if (output.createDirectory().failed())
             return 1;
-        for (const auto* panel : { "input", "nam", "ir" })
+        for (const auto* panel : { "input", "nam", "ir", "od", "dist" })
         {
             if (std::string_view(panel) == "nam")
                 processor.rack.add(Rack::Type::nam);
             if (std::string_view(panel) == "ir")
                 processor.rack.add(Rack::Type::ir);
+            if (std::string_view(panel) == "od")
+                processor.rack.add(Rack::Type::overdrive);
+            if (std::string_view(panel) == "dist")
+                processor.rack.add(Rack::Type::distortion);
             juce::AudioBuffer<float> buffer(2, 64);
             juce::MidiBuffer midi;
             fill(buffer, 0.25f);

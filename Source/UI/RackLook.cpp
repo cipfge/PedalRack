@@ -152,3 +152,48 @@ void RackLook::drawModule(Graphics& g, Rectangle<int> area, bool cabinet, Colour
         }
     }
 }
+
+
+void RackLook::drawPedal(Graphics& g, Rectangle<int> area, bool distortion, Colour ink, bool bypass)
+{
+    Graphics::ScopedSaveState save(g);
+    const auto scale = std::min(area.getWidth()/104.0f, area.getHeight()/150.0f);
+    g.addTransform(AffineTransform::translation(-52, -75).scaled(scale)
+                       .translated(static_cast<float>(area.getCentreX()), static_cast<float>(area.getCentreY())));
+    const auto body = distortion ? Colour(0xffe25824) : Colour(0xff199865);
+    if (!minimal)
+    {
+        g.setColour(Colours::black);
+        g.fillRoundedRectangle(4, 6, 96, 143, 8);
+        g.setGradientFill(ColourGradient(body.brighter(0.35f), 5, 3, body.darker(0.5f), 85, 145, false));
+        g.fillRoundedRectangle(4, 2, 96, 142, 8);
+        ink = Colours::white;
+    }
+    g.setColour(minimal ? ink : body.brighter());
+    g.drawRoundedRectangle(4, 2, 96, 142, 8, 2);
+    for (float x : { 22.0f, 52.0f, 82.0f })
+    {
+        g.setColour(Colour(0xff191919));
+        g.fillEllipse(x-11, 16, 22, 22);
+        g.setColour(ink);
+        g.drawEllipse(x-11, 16, 22, 22, 1.5f);
+        g.drawLine(x, 16, x, 24, 2);
+    }
+    g.setFont(FontOptions(20, Font::bold | Font::italic));
+    g.drawText(distortion ? "DIST" : "OD", 5, 45, 94, 26, Justification::centred);
+    g.setColour(bypass ? line : minimal ? ink : Colour(0xffffedaa));
+    g.fillEllipse(48, 77, 8, 8);
+    if (!minimal)
+    {
+        g.setColour(Colour(0xff202020));
+        g.fillRoundedRectangle(13, 93, 78, 42, 4);
+        g.setColour(Colour(0xff414141));
+        for (int y = 99; y < 134; y += 5)
+            g.fillRect(18, y, 68, 2);
+    }
+    else
+    {
+        g.drawEllipse(39, 101, 26, 26, 2);
+        g.drawEllipse(44, 106, 16, 16, 1);
+    }
+}

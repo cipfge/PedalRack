@@ -1,5 +1,21 @@
 #include "Rack.h"
 
+namespace
+{
+const char* nodeName(Rack::Type type)
+{
+    switch (type)
+    {
+        case Rack::Type::nam: return "NAM";
+        case Rack::Type::ir: return "IR";
+        case Rack::Type::overdrive: return "Overdrive";
+        case Rack::Type::distortion: return "Distortion";
+    }
+    jassertfalse;
+    return "NAM";
+}
+}
+
 Rack::Rack(AudioEngine& audio) : engine(audio), worker([this](std::stop_token stop) { work(stop); }) {}
 
 Rack::Slot* Rack::find(const Key& key)
@@ -48,7 +64,7 @@ void Rack::publish()
         if (entry.incoming)
         {
             entry.incoming->setBypassed(slot.item.bypass);
-            if (running && slot.item.ir)
+            if (running && slot.item.type != Type::nam)
                 entry.incoming->prepare(spec);
         }
         entries.emplace_back(entry);
@@ -72,10 +88,10 @@ Rack::Key Rack::add(Type type, bool front)
     std::scoped_lock lock(mutex);
     if (slots.size() >= SignalChain::capacity)
         return {};
-    juce::ValueTree node(type == Type::ir ? "IR" : "NAM");
+    juce::ValueTree node(nodeName(type));
     node.setProperty("id", juce::Uuid().toString(), nullptr);
     const auto inserted = slots.insert(front ? slots.begin() : slots.end(), decode(node));
-    dirty = dirty || type == Type::ir;
+    dirty = dirty || type != Type::nam;
     publish();
     return inserted->item.key;
 }
@@ -89,7 +105,7 @@ Rack::Key Rack::duplicate(const Key& key)
     auto node = encode(*original);
     node.setProperty("id", juce::Uuid().toString(), nullptr);
     auto copy = decode(node);
-    if (!copy.item.ir)
+    if (copy.item.type == Type::nam)
         enqueue(copy);
     const auto id = copy.item.key;
     slots.insert(slots.begin() + (original - slots.data()) + 1, std::move(copy));
@@ -140,7 +156,7 @@ bool Rack::load(const Key& key, const juce::File& file)
 {
     std::scoped_lock lock(mutex);
     auto* slot = find(key);
-    if (!slot || file == juce::File())
+    if (!slot || slot->item.pedal || file == juce::File())
         return false;
     if (slot->item.ir)
         slot->item.ir->load(file);
@@ -218,7 +234,7 @@ void Rack::work(std::stop_token stop)
             }
             if (running)
                 for (auto& slot : slots)
-                    if (!slot.item.ir && slot.item.loading)
+                    if (slot.item.type == Type::nam && slot.item.loading)
                     {
                         loadNext(lock, slot);
                         break;
@@ -282,10 +298,16 @@ void Rack::loadNext(std::unique_lock<std::mutex>& lock, Slot& source)
 juce::ValueTree Rack::encode(const Slot& slot)
 {
     const auto& item = slot.item;
-    juce::ValueTree node(item.ir ? "IR" : "NAM");
+    juce::ValueTree node(nodeName(item.type));
     node.setProperty("id", item.key, nullptr);
     node.setProperty("bypass", item.bypass, nullptr);
-    if (item.ir)
+    if (item.pedal)
+    {
+        node.setProperty("drive", item.pedal->drive.load(), nullptr);
+        node.setProperty("tone", item.pedal->tone.load(), nullptr);
+        node.setProperty("level", item.pedal->levelDb.load(), nullptr);
+    }
+    else if (item.ir)
     {
         const auto state = item.ir->snapshot();
         node.setProperty("path", state.file.getFullPathName(), nullptr);
@@ -311,18 +333,28 @@ Rack::Slot Rack::decode(const juce::ValueTree& node)
     const auto path = node["path"].toString();
     if (path.isNotEmpty())
         item.file = juce::File(path);
-    if (node.hasType("NAM"))
+    const auto bounded = [&](const char* property, float low, float high)
+    {
+        const float value = static_cast<float>(node[property]);
+        return std::isfinite(value) ? std::clamp(value, low, high) : 0.0f;
+    };
+    if (node.hasType("Overdrive") || node.hasType("Distortion"))
+    {
+        item.type = node.hasType("Distortion") ? Type::distortion : Type::overdrive;
+        auto block = std::make_unique<DriveBlock>(item.type == Type::distortion);
+        item.pedal = block->controls;
+        if (node.hasProperty("drive")) item.pedal->drive = bounded("drive", 0, 100);
+        if (node.hasProperty("tone")) item.pedal->tone = bounded("tone", 0, 100);
+        item.pedal->levelDb = bounded("level", -60, 12);
+        slot.entry = { block->getInstanceId(), std::move(block) };
+    }
+    else if (node.hasType("NAM"))
         item.lite = static_cast<bool>(node["lite"]);
     else
     {
         item.type = Type::ir;
         auto block = std::make_unique<IRBlock>();
         item.ir = block->controls;
-        const auto bounded = [&](const char* property, float low, float high)
-        {
-            const float value = static_cast<float>(node[property]);
-            return std::isfinite(value) ? std::clamp(value, low, high) : 0.0f;
-        };
         item.ir->gainDb = bounded("gain", -60, 24);
         const auto low = bounded("low", 0, 1000);
         const auto high = bounded("high", 0, 20000);
@@ -354,7 +386,9 @@ bool Rack::restore(const juce::ValueTree& tree)
     {
         const auto key = node["id"].toString();
         const auto path = node["path"].toString();
-        if ((!node.hasType("NAM") && !node.hasType("IR")) || key.isEmpty()
+        const bool pedal = node.hasType("Overdrive") || node.hasType("Distortion");
+        if ((!pedal && !node.hasType("NAM") && !node.hasType("IR")) || key.isEmpty()
+            || (pedal && path.isNotEmpty())
             || (path.isNotEmpty() && !juce::File::isAbsolutePath(path))
             || std::any_of(next.begin(), next.end(), [&](const Slot& s) { return s.item.key == key; }))
             return false;
@@ -368,7 +402,7 @@ bool Rack::restore(const juce::ValueTree& tree)
     }));
     slots = std::move(next);
     for (auto& slot : slots)
-        if (!slot.item.ir)
+        if (slot.item.type == Type::nam)
             enqueue(slot);
     dirty = true;
     publish();
