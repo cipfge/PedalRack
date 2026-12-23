@@ -20,7 +20,7 @@ static juce::AudioProcessorValueTreeState::ParameterLayout makeLayout()
     add("gateHysteresis", "Gate Hysteresis", 0, 24, 6, "dB");
     add("outputGain", "Output Gain", -60, 12, 0, "dB");
     layout.add(std::make_unique<juce::AudioParameterBool>(
-        juce::ParameterID { "monoInput", 1 }, "Mono Input (Left)", false));
+        juce::ParameterID { "monoInput", 1 }, "Mono Input (Left)", true));
     layout.add(std::make_unique<juce::AudioParameterBool>(
         juce::ParameterID { "namCalibration", 1 }, "NAM Calibration", false));
     add("interfaceInput", "Interface Input at 0 dBFS", -30, 36, 12, "dBu");
@@ -156,8 +156,9 @@ void PluginProcessor::setStateInformation(const void* data, int size)
         state.removeChild(lower, nullptr);
     if (chain.isValid())
         state.removeChild(chain, nullptr);
-    if (!state.getChildWithProperty("id", "monoInput").isValid())
-        parameters.getParameter("monoInput")->setValueNotifyingHost(0.0f);
+    // Sessions predating the input switch always used stereo.
+    if (!mono.isValid())
+        state.appendChild(juce::ValueTree("PARAM", { { "id", "monoInput" }, { "value", 0.0f } }), nullptr);
     for (const auto* id : { "namCalibration", "interfaceInput", "gainA", "panA", "muteA", "bypassA",
                             "gainB", "panB", "muteB", "bypassB" })
         if (!state.getChildWithProperty("id", id).isValid())

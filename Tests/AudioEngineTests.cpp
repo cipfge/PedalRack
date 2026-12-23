@@ -369,7 +369,7 @@ private:
         for (auto style : { PluginEditor::Theme::classic, PluginEditor::Theme::minimalistic })
         {
             PluginProcessor processor;
-            processor.parameters.getParameter("monoInput")->setValueNotifyingHost(1);
+            expect(processor.parameters.getParameter("monoInput")->getValue() == 1.0f);
             processor.prepareToPlay(48000, 64);
             for (auto type : { Rack::Type::overdrive, Rack::Type::nam, Rack::Type::ir })
                 processor.rack.add(type);
@@ -402,6 +402,7 @@ private:
             auto* p = processor.parameters.getParameter(id);
             p->setValueNotifyingHost(p->convertTo0to1(value));
         };
+        set("monoInput", 0);
         Buffer audio(2, 513);
         juce::MidiBuffer midi;
         const auto run = [&]
@@ -466,6 +467,7 @@ private:
 
         beginTest("Missing capture in B leaves A audible, including after recall");
         PluginProcessor missing;
+        missing.parameters.getParameter("monoInput")->setValueNotifyingHost(0);
         const auto file = juce::File::getCurrentWorkingDirectory().getChildFile("missing-dual.nam");
         const auto id = missing.rackB.add(Rack::Type::nam);
         missing.rackB.load(id, file);
@@ -821,6 +823,7 @@ private:
         beginTest("Native NAM stereo, bypass, replacement, rate changes and removal");
         const auto directory = juce::File::getCurrentWorkingDirectory();
         PluginProcessor processor;
+        processor.parameters.getParameter("monoInput")->setValueNotifyingHost(0);
         processor.prepareToPlay(48000, 64);
         Buffer audio(2, 129);
         juce::MidiBuffer midi;
@@ -900,8 +903,12 @@ private:
             source.processBlock(audio, midi);
             return audio.getSample(1, 127);
         };
-        expect(run() == 0.0f);
         auto* mono = source.parameters.getParameter("monoInput");
+        expect(mono->getDefaultValue() == 1.0f && run() == 0.125f);
+        mono->setValueNotifyingHost(0.0f);
+        run();
+        run();
+        expect(run() == 0.0f);
         mono->setValueNotifyingHost(1.0f);
         run();
         run();

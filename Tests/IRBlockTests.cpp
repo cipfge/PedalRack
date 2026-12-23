@@ -321,6 +321,7 @@ private:
         float expected = 0;
         {
             PluginProcessor source;
+            source.parameters.getParameter("monoInput")->setValueNotifyingHost(0);
             source.prepareToPlay(48000, 64);
             auto& rack = source.rack;
             first = rack.add(Rack::Type::nam);
@@ -410,6 +411,7 @@ private:
     {
         beginTest("Dual independent NAM and cabinet chains with rate conversion");
         PluginProcessor processor;
+        processor.parameters.getParameter("monoInput")->setValueNotifyingHost(0);
         processor.prepareToPlay(44100, 64);
         const auto model = juce::File::getCurrentWorkingDirectory().getChildFile("lstm.nam");
         expect(processor.rack.load(processor.rack.add(Rack::Type::nam), model));
