@@ -17,8 +17,8 @@ const char* nodeName(Rack::Type type)
 }
 }
 
-Rack::Rack(AudioEngine& audio, NamCalibration refs)
-    : engine(audio), calibration(refs), worker([this](std::stop_token stop) { work(stop); }) {}
+Rack::Rack(AudioEngine& audio, NamCalibration refs, bool secondLane)
+    : engine(audio), second(secondLane), calibration(refs), worker([this](std::stop_token stop) { work(stop); }) {}
 
 Rack::Slot* Rack::find(const Key& key)
 {
@@ -33,11 +33,15 @@ void Rack::prepare(ProcessingBlock::Spec next)
     std::scoped_lock lock(mutex);
     ++lifecycle;
     if (running)
-        engine.stop();
+    {
+        if (second) engine.chain(true).stop();
+        else engine.stop();
+    }
     running = false;
     publish();
     spec = next;
-    engine.prepare(spec);
+    if (second) engine.chain(true).prepare(spec);
+    else engine.prepare(spec);
     running = true;
 }
 
@@ -45,14 +49,15 @@ void Rack::stop()
 {
     std::scoped_lock lock(mutex);
     ++lifecycle;
-    engine.stop();
+    if (second) engine.chain(true).stop();
+    else engine.stop();
     running = false;
     publish();
 }
 
 void Rack::publish()
 {
-    auto& chain = engine.chain();
+    auto& chain = engine.chain(second);
     if (!dirty || !chain.collectRetired())
         return;
 
@@ -148,7 +153,7 @@ bool Rack::bypass(const Key& key, bool value)
     {
         slot->item.bypass = value;
         if (slot->entry.id && !slot->entry.incoming)
-            engine.chain().setBypassed(slot->entry.id, value);
+            engine.chain(second).setBypassed(slot->entry.id, value);
         return true;
     }
     return false;
@@ -217,7 +222,7 @@ void Rack::work(std::stop_token stop)
             std::unique_lock lock(mutex);
             if (dirty)
                 publish();
-            else if (engine.chain().collectRetired() && running && engine.isRestoring())
+            else if (engine.chain(second).collectRetired() && running && engine.laneRestoring(second))
             {
                 const auto ready = [](const Slot& slot)
                 {
@@ -232,7 +237,7 @@ void Rack::work(std::stop_token stop)
                         && (!slot.indicator || slot.indicator->load() != NamBlock::Status::failed);
                 };
                 if (std::all_of(slots.begin(), slots.end(), ready))
-                    engine.holdRestore(false);
+                    engine.holdRestore(false, second);
             }
             if (running)
                 for (auto& slot : slots)
@@ -396,11 +401,11 @@ juce::ValueTree Rack::save() const
     return tree;
 }
 
-bool Rack::restore(const juce::ValueTree& tree)
+bool Rack::validState(const juce::ValueTree& tree)
 {
     if (!tree.hasType("Chain") || tree.getNumChildren() > static_cast<int>(SignalChain::capacity))
         return false;
-    std::vector<Slot> next;
+    juce::StringArray keys;
     for (const auto node : tree)
     {
         const auto key = node["id"].toString();
@@ -409,16 +414,26 @@ bool Rack::restore(const juce::ValueTree& tree)
         if ((!pedal && !node.hasType("NAM") && !node.hasType("IR")) || key.isEmpty()
             || (pedal && path.isNotEmpty())
             || (path.isNotEmpty() && !juce::File::isAbsolutePath(path))
-            || std::any_of(next.begin(), next.end(), [&](const Slot& s) { return s.item.key == key; }))
+            || keys.contains(key))
             return false;
-        next.push_back(decode(node));
+        keys.add(key);
     }
+    return true;
+}
+
+bool Rack::restore(const juce::ValueTree& tree)
+{
+    if (!validState(tree))
+        return false;
+    std::vector<Slot> next;
+    for (const auto node : tree)
+        next.push_back(decode(node));
     std::scoped_lock lock(mutex);
     ++lifecycle;
     engine.holdRestore(std::any_of(next.begin(), next.end(), [](const Slot& slot)
     {
         return !slot.item.bypass && slot.item.file != juce::File();
-    }));
+    }), second);
     slots = std::move(next);
     for (auto& slot : slots)
         if (slot.item.type == Type::nam)

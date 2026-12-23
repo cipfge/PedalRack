@@ -26,6 +26,18 @@ juce_add_plugin(PedalRack
     FORMATS VST3 Standalone
 )
 
+if(WIN32)
+    set(icon_svg "${CMAKE_CURRENT_SOURCE_DIR}/Assets/PedalRack.svg")
+    set(icon_ico "${CMAKE_CURRENT_BINARY_DIR}/PedalRack.ico")
+    set(icon_rc "${CMAKE_CURRENT_BINARY_DIR}/PedalRackIcon.rc")
+    add_custom_command(OUTPUT "${icon_ico}"
+        COMMAND juce::juceaide winicon "${icon_ico}" "${icon_svg}"
+        DEPENDS "${icon_svg}"
+        VERBATIM)
+    file(CONFIGURE OUTPUT "${icon_rc}" CONTENT "1 ICON \"${icon_ico}\"\n")
+    target_sources(PedalRack_Standalone PRIVATE "${icon_ico}" "${icon_rc}")
+endif()
+
 target_sources(PedalRack PRIVATE
     Source/PluginProcessor.h
     Source/PluginProcessor.cpp
@@ -33,6 +45,8 @@ target_sources(PedalRack PRIVATE
     Source/PluginEditor.cpp
     Source/UI/RackLook.cpp
     Source/UI/RackLook.h
+    Source/Engine/DualMixer.cpp
+    Source/Engine/DualMixer.h
     Source/Engine/AudioEngine.cpp
     Source/Engine/Rack.cpp
     Source/Engine/Rack.h

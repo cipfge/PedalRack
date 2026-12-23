@@ -79,6 +79,7 @@ public:
     {
         transparency();
         dynamics();
+        dualRouting();
         pedals();
         compression();
         editing();
@@ -190,6 +191,110 @@ private:
         // Sustain 2 sets a -4 dB threshold. At 4:1 the restored +6 dB level gives +3 dB net.
         expectWithinAbsoluteError(rows[0].compressor->reductionDb.load(), 3.0f, 0.01f);
         expectWithinAbsoluteError(audio.getSample(0, 1023), juce::Decibels::decibelsToGain(3.0f), 0.001f);
+    }
+
+    void dualRouting()
+    {
+        beginTest("Dual routing, mono feed, isolation, pan and inactive lane");
+        PluginProcessor processor;
+        const auto set = [&](const char* id, float value)
+        {
+            auto* p = processor.parameters.getParameter(id);
+            p->setValueNotifyingHost(p->convertTo0to1(value));
+        };
+        Buffer audio(2, 513);
+        juce::MidiBuffer midi;
+        const auto run = [&]
+        {
+            fill(audio, 0.25f);
+            audio.applyGain(1, 0, 513, -0.5f);
+            processor.processBlock(audio, midi);
+        };
+        processor.prepareToPlay(48000, 64);
+        run();
+        expect(audio.getSample(0, 0) == 0.25f && audio.getSample(1, 512) == -0.125f);
+        set("gainB", -6);
+        run();
+        expectWithinAbsoluteError(audio.getSample(1, 512), -0.125f * juce::Decibels::decibelsToGain(-6.0f), 0.00001f);
+        set("muteB", 1);
+        set("panA", 100);
+        run();
+        expect(audio.getSample(0, 512) == 0 && audio.getSample(1, 512) == 0.25f);
+        set("muteB", 0);
+        set("panA", -100);
+        set("gainB", 0);
+        processor.rackB.add(Rack::Type::overdrive);
+        set("bypassB", 1);
+        run();
+        const int delay = processor.engine.activeLatency();
+        expect(delay > 0 && delay < 513);
+        expect(audio.getSample(0, 512) == 0.25f && audio.getSample(1, 512) == -0.125f);
+        processor.reset();
+        audio.clear();
+        audio.setSample(0, 0, 1);
+        audio.setSample(1, 0, 1);
+        processor.processBlock(audio, midi);
+        for (int n = 0; n < 513; ++n)
+            for (int ch = 0; ch < 2; ++ch)
+                expectWithinAbsoluteError(audio.getSample(ch, n), n == delay ? 1.0f : 0.0f, 0.00001f);
+
+        beginTest("Dual state, summed lane delays and switching back to single");
+        processor.rack.add(Rack::Type::compressor);
+        processor.rackB.add(Rack::Type::distortion);
+        juce::MemoryBlock saved;
+        processor.getStateInformation(saved);
+        PluginProcessor restored;
+        restored.setStateInformation(saved.getData(), static_cast<int>(saved.getSize()));
+        restored.prepareToPlay(48000, 37);
+        expect(restored.rack.items().size() == 1 && restored.rackB.items().size() == 2);
+        expect(restored.getLatencySamples() == 2 * delay);
+        expect(restored.parameters.getRawParameterValue("bypassB")->load() == 1);
+        set("monoInput", 1);
+        run();
+        run();
+        expect(processor.engine.activeLatency() == 0);
+        expect(audio.getSample(0, 512) == audio.getSample(1, 512));
+        expect(processor.rackB.items().size() == 2);
+
+        beginTest("Copy A to B with independent controls and unique block IDs");
+        expect(processor.copyLaneAToB());
+        const auto upper = processor.rack.items().front();
+        const auto lower = processor.rackB.items().front();
+        expect(lower.key != upper.key && lower.compressor != upper.compressor);
+        lower.compressor->attack = 8;
+        expect(upper.compressor->attack == 5);
+
+        beginTest("Missing capture in B leaves A audible, including after recall");
+        PluginProcessor missing;
+        const auto file = juce::File::getCurrentWorkingDirectory().getChildFile("missing-dual.nam");
+        const auto id = missing.rackB.add(Rack::Type::nam);
+        missing.rackB.load(id, file);
+        missing.getStateInformation(saved);
+        missing.setStateInformation(saved.getData(), static_cast<int>(saved.getSize()));
+        missing.prepareToPlay(48000, 64);
+        fill(audio, 0.125f);
+        missing.processBlock(audio, midi);
+        expect(missing.engine.laneRestoring(true));
+        expect(audio.getSample(0, 512) == 0.125f && audio.getSample(1, 512) == 0);
+        missing.parameters.getParameter("bypassB")->setValueNotifyingHost(1);
+        fill(audio, 0.125f);
+        missing.processBlock(audio, midi);
+        expect(audio.getSample(1, 512) == 0.125f);
+
+        beginTest("Legacy mono and stereo routing migration");
+        auto legacy = processor.parameters.copyState();
+        legacy.setProperty("version", 2, nullptr);
+        legacy.appendChild(processor.rack.save(), nullptr);
+        for (auto* param : { "gainA", "gainB", "panA", "panB", "bypassA", "bypassB", "muteA", "muteB" })
+            legacy.removeChild(legacy.getChildWithProperty("id", param), nullptr);
+        juce::AudioProcessor::copyXmlToBinary(*legacy.createXml(), saved);
+        restored.setStateInformation(saved.getData(), static_cast<int>(saved.getSize()));
+        expect(restored.parameters.getRawParameterValue("monoInput")->load() == 1);
+        expect(restored.rackB.items().empty() && restored.rack.items().size() == 1);
+        legacy.getChildWithProperty("id", "monoInput").setProperty("value", 0.0f, nullptr);
+        juce::AudioProcessor::copyXmlToBinary(*legacy.createXml(), saved);
+        restored.setStateInformation(saved.getData(), static_cast<int>(saved.getSize()));
+        expect(restored.rackB.items().size() == 1 && restored.rackB.items()[0].key != restored.rack.items()[0].key);
     }
 
     void pedals()
@@ -517,6 +622,10 @@ private:
             expect(!item.loading);
             return item;
         };
+        const auto right = processor.rackB.add(Rack::Type::nam);
+        expect(processor.rackB.load(right, directory.getChildFile("lstm.nam")));
+        for (int i = 0; i < 5000 && processor.rackB.items()[0].loading; ++i)
+            juce::Thread::sleep(2);
         expect(load("lstm.nam").status.isEmpty());
         run();
         expect(audio.getSample(0, 128) != 0.125f);
@@ -557,7 +666,7 @@ private:
     {
         beginTest("Host state round trip");
         PluginProcessor source, restored;
-        expect(source.getParameters().size() == 10);
+        expect(source.getParameters().size() == 18);
         source.prepareToPlay(48000, 64);
         Buffer audio(2, 128);
         juce::MidiBuffer midi;
@@ -575,11 +684,13 @@ private:
         expect(run() == 0.0f);
         auto* mono = source.parameters.getParameter("monoInput");
         mono->setValueNotifyingHost(1.0f);
+        run();
+        run();
         const auto halfway = run();
         expect(halfway > 0 && halfway < 0.125f);
         expect(run() == 0.125f);
-        expect(run() == 0.125f);
         mono->setValueNotifyingHost(0.0f);
+        run();
         run();
         expect(run() == 0.0f);
         beginTest("Parameter restore");
@@ -633,7 +744,8 @@ int main(int argc, char** argv)
         const auto output = juce::File::getCurrentWorkingDirectory().getChildFile(argv[2]);
         if (output.createDirectory().failed())
             return 1;
-        for (const auto* panel : { "input", "nam", "ir", "od", "dist", "comp" })
+        processor.parameters.getParameter("monoInput")->setValueNotifyingHost(1);
+        for (const auto* panel : { "input", "nam", "ir", "od", "dist", "comp", "dual" })
         {
             if (std::string_view(panel) == "nam")
                 processor.rack.add(Rack::Type::nam);
@@ -645,6 +757,13 @@ int main(int argc, char** argv)
                 processor.rack.add(Rack::Type::distortion);
             if (std::string_view(panel) == "comp")
                 processor.rack.add(Rack::Type::compressor);
+            if (std::string_view(panel) == "dual")
+            {
+                processor.parameters.getParameter("monoInput")->setValueNotifyingHost(0);
+                processor.rackB.add(Rack::Type::overdrive);
+                processor.rackB.add(Rack::Type::nam);
+                processor.rackB.add(Rack::Type::ir);
+            }
             juce::AudioBuffer<float> buffer(2, 64);
             juce::MidiBuffer midi;
             fill(buffer, 0.25f);

@@ -56,7 +56,7 @@ public:
     {
         const auto i = slotAt(e.getPosition());
         const bool meter = e.x < 115 || e.x >= 1005;
-        const bool slot = i >= 0 || addBox(true).contains(e.getPosition())
+        const bool slot = two || i >= 0 || addBox(true).contains(e.getPosition())
                                  || addBox(false).contains(e.getPosition());
         setMouseCursor(e.y >= 60 && e.y <= 325 && (meter || slot) ? MouseCursor::PointingHandCursor
                                                                 : MouseCursor::NormalCursor);
@@ -80,6 +80,8 @@ private:
     {
         if (rows.size() >= SignalChain::capacity)
             return {};
+        if (two)
+            return { front ? 158 : 713, lower ? 232 : 102, 43, 43 };
         return { front ? 130 : 926, 142, 64, 64 };
     }
     int tileCount() const { return rows.empty() ? 2 : std::min(4, static_cast<int>(rows.size())); }
@@ -93,7 +95,26 @@ private:
 
     RackLook look;
     PluginProcessor& owner;
-    Rack& rack;
+    TextButton copyLane { "Copy A to B" };
+    bool two = false, lower = false;
+    int otherFirst = 0;
+    std::vector<Rack::Item> otherRows;
+    Rack& rack() const { return lower ? owner.rackB : owner.rack; }
+    void chooseLane(bool);
+    void drawDual(Graphics&);
+    Rectangle<int> laneTile(int column, bool bottom) const
+    {
+        return { 203 + column * 128, bottom ? 202 : 72, 120, 103 };
+    }
+    void copyUpper();
+    struct Strip
+    {
+        Slider gain, pan;
+        ToggleButton mute { "Mute" }, bypass { "Bypass" };
+        std::unique_ptr<AudioProcessorValueTreeState::SliderAttachment> gainLink, panLink;
+        std::unique_ptr<AudioProcessorValueTreeState::ButtonAttachment> muteLink, bypassLink;
+    };
+    std::array<Strip, 2> strips;
     Rack::Key selected, dragging;
     std::shared_ptr<IRControls> ir;
     std::shared_ptr<DriveControls> pedal;
@@ -138,7 +159,7 @@ void PluginEditor::resized()
 }
 
 PluginEditor::View::View(PluginProcessor& p, Theme style)
-    : owner(p), rack(p.rack), amp(ImageCache::getFromMemory(RackArt::NAM_png, RackArt::NAM_pngSize)),
+    : owner(p), amp(ImageCache::getFromMemory(RackArt::NAM_png, RackArt::NAM_pngSize)),
       cabinet(ImageCache::getFromMemory(RackArt::IR_png, RackArt::IR_pngSize)),
       inputReferenceAttachment(owner.parameters, "interfaceInput", interfaceInput),
       gateAttachment(owner.parameters, "gateEnabled", gate),
@@ -161,6 +182,43 @@ PluginEditor::View::View(PluginProcessor& p, Theme style)
     prev.setBounds(116, 281, 35, 33);
     next.setBounds(969, 281, 35, 33);
     enabled.setBounds(30, 341, 50, 42);
+    mono.onClick = [this] { refresh(); };
+    addChildComponent(copyLane);
+    copyLane.setBounds(433, 11, 142, 34);
+    copyLane.onClick = [this] { copyUpper(); };
+    for (size_t i = 0; i < strips.size(); ++i)
+    {
+        auto& strip = strips[i];
+        const int y = i == 0 ? 72 : 202;
+        const String suffix = i == 0 ? "A" : "B";
+        for (auto* control : { &strip.gain, &strip.pan })
+        {
+            addChildComponent(control);
+            control->setSliderStyle(Slider::LinearHorizontal);
+            control->setTextBoxStyle(Slider::TextBoxRight, false, 65, 26);
+            control->setBounds(812, y + (control == &strip.gain ? 0 : 35), 182, 29);
+        }
+        strip.gainLink = std::make_unique<State::SliderAttachment>(owner.parameters, "gain" + suffix, strip.gain);
+        strip.panLink = std::make_unique<State::SliderAttachment>(owner.parameters, "pan" + suffix, strip.pan);
+        strip.gain.setNumDecimalPlacesToDisplay(1);
+        strip.gain.setTextValueSuffix(" dB");
+        strip.pan.textFromValueFunction = [](double value)
+        {
+            const int v = roundToInt(value);
+            return v == 0 ? String("C") : String(v < 0 ? "L " : "R ") + String(std::abs(v));
+        };
+        strip.pan.valueFromTextFunction = [](const String& value)
+        {
+            return (value.containsIgnoreCase("L") ? -1.0 : 1.0) * value.retainCharacters("-0123456789.").getDoubleValue();
+        };
+        strip.pan.updateText();
+        addChildComponent(strip.mute);
+        addChildComponent(strip.bypass);
+        strip.mute.setBounds(762, y + 67, 110, 36);
+        strip.bypass.setBounds(875, y + 67, 123, 36);
+        strip.muteLink = std::make_unique<State::ButtonAttachment>(owner.parameters, "mute" + suffix, strip.mute);
+        strip.bypassLink = std::make_unique<State::ButtonAttachment>(owner.parameters, "bypass" + suffix, strip.bypass);
+    }
     mono.setBounds(966, 8, 145, 40);
     addChildComponent(mono);
     gate.setBounds(878, 342, 190, 40);
@@ -172,12 +230,12 @@ PluginEditor::View::View(PluginProcessor& p, Theme style)
     }
     prev.onClick = [this] { first = std::max(0, first - 1); refresh(); };
     next.onClick = [this] { ++first; refresh(); };
-    remove.onClick = [this] { rack.remove(selected); selected.clear(); changed(); };
-    copy.onClick = [this] { select(rack.duplicate(selected)); changed(); };
-    up.onClick = [this] { rack.move(selected, -1); select(selected); changed(); };
-    down.onClick = [this] { rack.move(selected, 1); select(selected); changed(); };
-    enabled.onClick = [this] { rack.bypass(selected, !enabled.getToggleState()); changed(); };
-    lite.onClick = [this] { rack.selectLite(selected, lite.getToggleState()); changed(); };
+    remove.onClick = [this] { rack().remove(selected); selected.clear(); changed(); };
+    copy.onClick = [this] { select(rack().duplicate(selected)); changed(); };
+    up.onClick = [this] { rack().move(selected, -1); select(selected); changed(); };
+    down.onClick = [this] { rack().move(selected, 1); select(selected); changed(); };
+    enabled.onClick = [this] { rack().bypass(selected, !enabled.getToggleState()); changed(); };
+    lite.onClick = [this] { rack().selectLite(selected, lite.getToggleState()); changed(); };
     normalise.onClick = [this]
     {
         if (ir)
@@ -191,9 +249,9 @@ PluginEditor::View::View(PluginProcessor& p, Theme style)
         chooser = std::make_unique<FileChooser>(ir ? "Choose an impulse response" : "Choose a NAM model",
                                                 File(), ir ? "*.wav" : "*.nam");
         chooser->launchAsync(FileBrowserComponent::openMode | FileBrowserComponent::canSelectFiles,
-            [safe = SafePointer<View>(this), key = selected](const FileChooser& dialog)
+            [safe = SafePointer<View>(this), key = selected, bottom = lower](const FileChooser& dialog)
             {
-                if (safe && safe->rack.load(key, dialog.getResult()))
+                if (safe && (bottom ? safe->owner.rackB : safe->owner.rack).load(key, dialog.getResult()))
                     safe->changed();
             });
     };
@@ -326,6 +384,8 @@ Rectangle<int> PluginEditor::View::tile(int i) const
 
 Rectangle<int> PluginEditor::View::powerBox(int i) const
 {
+    if (two)
+        return laneTile(i - first, lower).removeFromRight(28).removeFromTop(28);
     const auto area = tile(i);
     const auto right = !look.minimal && rows[static_cast<size_t>(i)].ir
         ? area.getCentreX() + std::min(92, area.getWidth()/2) : area.getRight();
@@ -334,6 +394,13 @@ Rectangle<int> PluginEditor::View::powerBox(int i) const
 
 int PluginEditor::View::slotAt(Point<int> pos) const
 {
+    if (two)
+    {
+        for (int c = 0; c < 4 && first + c < static_cast<int>(rows.size()); ++c)
+            if (laneTile(c, lower).contains(pos))
+                return first + c;
+        return -1;
+    }
     for (int i = first; i < first + tileCount(); ++i)
         if (tile(i).withHeight(237).contains(pos))
             return i;
@@ -343,7 +410,7 @@ int PluginEditor::View::slotAt(Point<int> pos) const
 void PluginEditor::View::select(const Rack::Key& key)
 {
     selected = key;
-    rows = rack.items();
+    rows = rack().items();
     const int i = index();
     if (i >= 0)
         first = std::clamp(first, std::max(0, i - 3), i);
@@ -352,7 +419,7 @@ void PluginEditor::View::select(const Rack::Key& key)
 
 void PluginEditor::View::add(Rack::Type type, bool front)
 {
-    if (const auto key = rack.add(type, front); key.isNotEmpty())
+    if (const auto key = rack().add(type, front); key.isNotEmpty())
     {
         select(key);
         changed();
@@ -387,7 +454,32 @@ void PluginEditor::View::timerCallback()
 
 void PluginEditor::View::refresh()
 {
-    rows = rack.items();
+    mono.setVisible(owner.getTotalNumInputChannels() == 2);
+    two = mono.isVisible() && !mono.getToggleState();
+    if (!two && lower)
+    {
+        lower = false;
+        selected.clear();
+        dragging.clear();
+        std::swap(first, otherFirst);
+    }
+    rows = rack().items();
+    if (two)
+    {
+        otherRows = (lower ? owner.rack : owner.rackB).items();
+        otherFirst = std::clamp(otherFirst, 0, std::max(0, static_cast<int>(otherRows.size()) - 4));
+    }
+    else
+        otherRows.clear();
+    copyLane.setVisible(two);
+    copyLane.setEnabled(!(lower ? otherRows : rows).empty());
+    for (auto& strip : strips)
+    {
+        strip.gain.setVisible(two);
+        strip.pan.setVisible(two);
+        strip.mute.setVisible(two);
+        strip.bypass.setVisible(two);
+    }
     const int count = static_cast<int>(rows.size());
     first = std::clamp(first, 0, std::max(0, count - 4));
     if (selected != inputKey && selected != outputKey && index() < 0)
@@ -424,8 +516,8 @@ void PluginEditor::View::refresh()
             slider.setValue((n == 0 ? pedal->drive : pedal->tone).load() / 10.0f, dontSendNotification);
     }
     const bool space = rows.size() < SignalChain::capacity;
-    prev.setVisible(first > 0);
-    next.setVisible(first + 4 < count);
+    prev.setVisible(!two && first > 0);
+    next.setVisible(!two && first + 4 < count);
     for (auto* b : { &up, &down, &remove, &copy })
         b->setVisible(row != nullptr);
     up.setEnabled(i > 0);
@@ -440,7 +532,6 @@ void PluginEditor::View::refresh()
     lite.setEnabled(row && !row->loading);
     lite.setToggleState(row && row->lite, dontSendNotification);
     lite.setBounds(284, 558, 210, 38);
-    mono.setVisible(owner.getTotalNumInputChannels() == 2);
     gate.setVisible(selected == inputKey);
     for (size_t n = 0; n < sliders.size(); ++n)
         sliders[n].setVisible(n == 5 ? selected == outputKey : selected == inputKey);
@@ -477,7 +568,10 @@ void PluginEditor::View::refresh()
         + " samples     |     " + String(1000.0 * latency / std::max(1.0, hz), 2)
         + " ms  (" + String(latency) + " samples)";
     if (owner.engine.isRestoring())
-        stats = "Muted during recall - wait, relink or bypass missing files";
+    {
+        const auto lane = owner.engine.laneRestoring(false) ? (owner.engine.laneRestoring(true) ? "A+B" : "A") : "B";
+        stats = (two ? "Lane " + String(lane) : String("Chain")) + " loading - wait, relink or bypass missing files";
+    }
     diagnostics.setText(stats, dontSendNotification);
     repaint();
 }
@@ -520,6 +614,113 @@ void PluginEditor::View::drawMeters(Graphics& g, int x, bool input)
         }
         text(g, c ? "R" : "L", { px - 3, 282, 20, 19 }, 13, RackLook::muted);
     }
+}
+
+void PluginEditor::View::chooseLane(bool bottom)
+{
+    if (bottom == lower)
+        return;
+    lower = bottom;
+    std::swap(first, otherFirst);
+    selected = otherRows.empty() ? Rack::Key(inputKey) : otherRows[static_cast<size_t>(first)].key;
+    dragging.clear();
+    drop = -1;
+    refresh();
+}
+
+void PluginEditor::View::copyUpper()
+{
+    const auto apply = [safe = SafePointer<View>(this)](int id)
+    {
+        if (!safe || id != 1 || !safe->two)
+            return;
+        if (safe->owner.copyLaneAToB())
+        {
+            safe->chooseLane(true);
+            safe->selected.clear();
+            safe->changed();
+        }
+    };
+    if (owner.rackB.items().empty())
+        return apply(1);
+    PopupMenu menu;
+    menu.addItem(1, "Replace all blocks in B with copies of A");
+    menu.addItem(2, "Cancel");
+    menu.showMenuAsync(PopupMenu::Options().withTargetComponent(&copyLane), apply);
+}
+
+void PluginEditor::View::drawDual(Graphics& g)
+{
+    drawMeters(g, 9, true);
+    drawMeters(g, 1007, false);
+    for (bool bottom : { false, true })
+    {
+        const bool current = bottom == lower;
+        const auto& items = current ? rows : otherRows;
+        const int offset = current ? first : otherFirst;
+        const int count = static_cast<int>(items.size());
+        const int y = bottom ? 202 : 72;
+        const int cy = y + 51;
+        const auto accent = look.accent();
+        text(g, bottom ? "B" : "A", { 118, y + 28, 38, 46 }, 24, current ? accent : RackLook::muted);
+        g.setColour(RackLook::line);
+        g.drawHorizontalLine(cy, 157, 753);
+        if (offset > 0)
+            text(g, "<", { 118, y + 74, 38, 32 }, 20);
+        if (offset + 4 < count)
+            text(g, ">", { 156, y + 74, 38, 32 }, 20);
+        if (items.size() < SignalChain::capacity)
+            for (const int x : { 158, 713 })
+            {
+                Rectangle<int> plus(x + 4, cy - 17, 35, 35);
+                g.setColour(Colour(0xff171b1e));
+                g.fillEllipse(plus.toFloat());
+                g.setColour(RackLook::muted);
+                g.drawEllipse(plus.toFloat(), 1.5f);
+                text(g, "+", plus, 25);
+            }
+        if (count == 0)
+        {
+            g.setColour(Colour(0xff171b1e));
+            g.fillRoundedRectangle(329, static_cast<float>(cy - 18), 260, 36, 6);
+            text(g, "Dry  /  Add a block", { 329, cy - 18, 260, 36 }, 16, RackLook::muted);
+        }
+        for (int c = 0; c < 4 && offset + c < count; ++c)
+        {
+            const auto& item = items[static_cast<size_t>(offset + c)];
+            const auto box = laneTile(c, bottom);
+            const bool active = current && (selected == item.key || drop == offset + c);
+            const auto ink = active ? accent : RackLook::muted;
+            g.setColour(look.minimal ? Colour(0xff202020) : Colour(0xff171d22));
+            g.fillRoundedRectangle(box.toFloat(), 7);
+            g.setColour(active ? accent : RackLook::line);
+            g.drawRoundedRectangle(box.toFloat(), 7, active ? 2.0f : 1.0f);
+            const auto icon = box.withSizeKeepingCentre(83, 54).translated(-7, -18);
+            const bool stomp = item.pedal || item.compressor;
+            const auto colour = item.bypass ? RackLook::line : ink;
+            if (stomp)
+                look.drawPedal(g, icon, pedalArt(item.type), colour, item.bypass);
+            else if (look.minimal)
+                RackLook::drawModule(g, icon, item.ir != nullptr, colour);
+            else
+            {
+                g.setOpacity(item.bypass ? 0.3f : 1.0f);
+                g.drawImageWithin(item.ir ? cabinet : amp, icon.getX(), icon.getY(),
+                                  icon.getWidth(), icon.getHeight(), RectanglePlacement::centred);
+                g.setOpacity(1);
+            }
+            look.power(g, { static_cast<float>(box.getRight() - 14), static_cast<float>(y + 14) }, !item.bypass);
+            const auto name = stomp ? pedalName(item.type) : String(item.ir ? "IR" : "NAM");
+            text(g, name, box.withY(y + 60).withHeight(23), 16, item.bypass ? RackLook::muted : Colours::white);
+            const auto detail = item.bypass ? String("Bypassed") : item.loading ? String("Loading...")
+                                                                                : item.file.getFileNameWithoutExtension();
+            text(g, detail, box.reduced(5, 0).withY(y + 81).withHeight(18), 13, ink);
+        }
+        text(g, "Level", { 756, y, 56, 29 }, 15);
+        text(g, "Pan", { 756, y + 35, 56, 29 }, 15);
+    }
+    g.setColour(RackLook::line);
+    g.drawHorizontalLine(188, 120, 995);
 }
 
 void PluginEditor::View::drawChain(Graphics& g)
@@ -755,11 +956,12 @@ void PluginEditor::View::paint(Graphics& g)
     g.setColour(RackLook::line);
     g.drawHorizontalLine(56, 0, designWidth);
     text(g, "PEDALRACK", { 24, 2, 230, 50 }, 32, Colours::white, Justification::centredLeft, Font::bold | Font::italic);
-    text(g, rows.empty() ? "Drop a NAM or WAV file to start" : "Signal Chain", { 256, 2, 354, 50 }, 20);
+    text(g, two ? "Stereo lanes" : "Signal Chain", two ? Rectangle<int>(238, 8, 186, 40) : Rectangle<int>(256, 8, 354, 40), 18);
     text(g, "Theme", { 616, 8, 74, 40 }, 16, Colours::white, Justification::centredRight);
     text(g, mono.isVisible() ? "Stereo" : "Mono input", { 849, 8, mono.isVisible() ? 105 : 246, 40 },
          16, Colours::white, Justification::centredRight);
-    drawChain(g);
+    if (two) drawDual(g);
+    else drawChain(g);
     drawPanel(g);
     text(g, "DSP   " + String(owner.processingLoad(), 1) + "%", { 914, 659, 180, 37 }, 17,
          look.accent(), Justification::centredRight);
@@ -788,9 +990,9 @@ void PluginEditor::View::showMenu(bool adding, bool front)
         menu.addItem(7, "Remove");
     }
     menu.showMenuAsync(PopupMenu::Options().withTargetComponent(this).withMousePosition(),
-        [safe = SafePointer<View>(this), key = selected, front](int id)
+        [safe = SafePointer<View>(this), key = selected, front, bottom = lower](int id)
         {
-            if (!safe || key != safe->selected)
+            if (!safe || bottom != safe->lower || key != safe->selected)
                 return;
             switch (id)
             {
@@ -816,6 +1018,15 @@ void PluginEditor::View::mouseDown(const MouseEvent& e)
         return;
     if (e.x < 115 || e.x >= 1005)
         return select(e.x < 115 ? inputKey : outputKey);
+    if (two)
+    {
+        chooseLane(e.y >= 190);
+        if (e.x < 198 && e.y >= (lower ? 276 : 146))
+        {
+            first += e.x < 156 ? -1 : 1;
+            return refresh();
+        }
+    }
     for (bool front : { true, false })
         if (addBox(front).contains(e.getPosition()))
             return showMenu(true, front);
@@ -831,7 +1042,7 @@ void PluginEditor::View::mouseDown(const MouseEvent& e)
         return showMenu(false);
     if (power)
     {
-        rack.bypass(item.key, !item.bypass);
+        rack().bypass(item.key, !item.bypass);
         changed();
     }
     else
@@ -860,7 +1071,7 @@ void PluginEditor::View::mouseUp(const MouseEvent&)
     {
         const int steps = drop - index();
         for (int n = 0; n < std::abs(steps); ++n)
-            rack.move(dragging, steps > 0 ? 1 : -1);
+            rack().move(dragging, steps > 0 ? 1 : -1);
         changed();
     }
     dragging.clear();
@@ -879,14 +1090,16 @@ void PluginEditor::View::filesDropped(const StringArray& files, int x, int y)
         return;
     const File file(files[0]);
     const bool cab = file.hasFileExtension("wav");
+    if (two && y >= 60 && y < 325)
+        chooseLane(y >= 190);
     const auto i = y >= 330 ? index() : slotAt({ x, y });
     Rack::Key key;
     if (i >= 0 && i < static_cast<int>(rows.size())
         && rows[static_cast<size_t>(i)].type == (cab ? Rack::Type::ir : Rack::Type::nam))
         key = rows[static_cast<size_t>(i)].key;
     else
-        key = rack.add(cab ? Rack::Type::ir : Rack::Type::nam, addBox(true).contains(x, y));
-    if (key.isNotEmpty() && rack.load(key, file))
+        key = rack().add(cab ? Rack::Type::ir : Rack::Type::nam, addBox(true).contains(x, y));
+    if (key.isNotEmpty() && rack().load(key, file))
     {
         select(key);
         changed();

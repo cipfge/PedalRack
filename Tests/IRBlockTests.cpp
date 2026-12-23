@@ -70,6 +70,7 @@ public:
         changes(mono.getFile(), invalid.getFile());
         replacement(mono.getFile());
         filters(mono.getFile());
+        dualChain(mono.getFile());
         chain(mono.getFile());
         persistence(mono.getFile());
     }
@@ -364,7 +365,8 @@ private:
         constant(muted, 0.25f);
         juce::MidiBuffer midi;
         restored.processBlock(muted, midi);
-        expect(muted.getMagnitude(0, 128) == 0.0f);
+        expect(muted.getMagnitude(0, 0, 128) == 0.0f);
+        expect(muted.getSample(1, 127) == 0.25f);
         expect(rack.items()[0].status.isNotEmpty() && rack.items()[2].status.isNotEmpty());
         expect(rack.save().getChild(2)["path"].toString().endsWith("missing.wav"));
         rack.load(cabinet, wav);
@@ -389,6 +391,32 @@ private:
         expect(!rack.restore(bad) && rack.items().size() == 3);
         std::unique_ptr<juce::AudioProcessorEditor> editor(restored.createEditor());
         expect(editor != nullptr);
+    }
+
+    void dualChain(const juce::File& mono)
+    {
+        beginTest("Dual independent NAM and cabinet chains with rate conversion");
+        PluginProcessor processor;
+        processor.prepareToPlay(44100, 64);
+        const auto model = juce::File::getCurrentWorkingDirectory().getChildFile("lstm.nam");
+        expect(processor.rack.load(processor.rack.add(Rack::Type::nam), model));
+        expect(processor.rack.load(processor.rack.add(Rack::Type::ir), mono));
+        expect(ready(processor, 2));
+        expect(processor.copyLaneAToB());
+        expect(ready(processor, 2));
+        expect(processor.engine.chain(true).orderIds().size() == 2);
+        expect(processor.engine.activeLatency() > 0);
+        expect(processor.engine.activeLatency() == processor.engine.chain(true).activeLatency());
+        juce::MidiBuffer midi;
+        Buffer audio(2, 2048);
+        processor.prepareToPlay(44100, 64);
+        for (int i = 0; i < 6; ++i)
+        {
+            constant(audio, 0.125f);
+            processor.processBlock(audio, midi);
+        }
+        expect(audio.getMagnitude(0, 0, 2048) > 0);
+        expectWithinAbsoluteError(audio.getSample(1, 2047), audio.getSample(0, 2047), 0.0001f);
     }
 
     void chain(const juce::File& mono)

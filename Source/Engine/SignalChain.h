@@ -35,7 +35,7 @@ public:
     void stop();
 
     // Single audio consumer.
-    void beginBuffer() noexcept;
+    void beginBuffer(bool inactive = false) noexcept;
     void process(ProcessingBlock::Audio) noexcept;
     void reset() noexcept;
 

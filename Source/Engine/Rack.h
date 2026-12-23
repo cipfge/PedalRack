@@ -27,7 +27,7 @@ public:
         std::shared_ptr<CompressorControls> compressor;
     };
 
-    explicit Rack(AudioEngine&, NamCalibration = {});
+    explicit Rack(AudioEngine&, NamCalibration = {}, bool secondLane = false);
     void prepare(ProcessingBlock::Spec);
     void stop();
     std::vector<Item> items() const;
@@ -39,6 +39,7 @@ public:
     bool load(const Key&, const juce::File&);
     bool selectLite(const Key&, bool);
     juce::ValueTree save() const;
+    static bool validState(const juce::ValueTree&);
     bool restore(const juce::ValueTree&);
 
 private:
@@ -62,6 +63,7 @@ private:
     void loadNext(std::unique_lock<std::mutex>&, Slot&);
 
     AudioEngine& engine;
+    const bool second;
     const NamCalibration calibration;
     mutable std::mutex mutex;
     std::vector<Slot> slots;

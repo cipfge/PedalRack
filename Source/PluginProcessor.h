@@ -20,7 +20,7 @@ public:
     double getTailLengthSeconds() const override { return engine.tailSeconds(); }
 
     void prepareToPlay(double, int) override;
-    void releaseResources() override { rack.stop(); }
+    void releaseResources() override { rack.stop(); rackB.stop(); }
     void reset() override { engine.reset(); }
     bool isBusesLayoutSupported(const BusesLayout&) const override;
     using AudioProcessor::processBlock;
@@ -35,20 +35,21 @@ public:
     const juce::String getProgramName(int) override { return {}; }
     void changeProgramName(int, const juce::String&) override {}
 
+    bool copyLaneAToB();
     void getStateInformation(juce::MemoryBlock& data) override;
     void setStateInformation(const void*, int) override;
 
     juce::AudioProcessorValueTreeState parameters;
     AudioEngine engine;
 
-    Rack rack { engine, { parameters.getRawParameterValue("namCalibration"),
-                          parameters.getRawParameterValue("interfaceInput") } };
+    const NamCalibration calibration { parameters.getRawParameterValue("namCalibration"),
+                                       parameters.getRawParameterValue("interfaceInput") };
+    Rack rack { engine, calibration };
+    Rack rackB { engine, calibration, true };
 
 private:
     void timerCallback() override;
     std::atomic<double> loadPercent { 0 }, rateHz { 0 };
     std::atomic<int> lastFrames { 0 };
-    const std::atomic<float>* const monoInput = parameters.getRawParameterValue("monoInput");
-    juce::SmoothedValue<float> monoMix;
     double ticksToPercent = 0;
 };

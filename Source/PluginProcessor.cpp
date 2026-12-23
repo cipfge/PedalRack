@@ -24,6 +24,18 @@ static juce::AudioProcessorValueTreeState::ParameterLayout makeLayout()
     layout.add(std::make_unique<juce::AudioParameterBool>(
         juce::ParameterID { "namCalibration", 1 }, "NAM Calibration", false));
     add("interfaceInput", "Interface Input at 0 dBFS", -30, 36, 12, "dBu");
+    const auto flag = [&](const char* id, const char* name)
+    {
+        layout.add(std::make_unique<juce::AudioParameterBool>(juce::ParameterID { id, 1 }, name, false));
+    };
+    add("gainA", "A Level", -60, 12, 0, "dB");
+    add("panA", "A Pan", -100, 100, -100, "%");
+    flag("muteA", "A Mute");
+    flag("bypassA", "A Bypass");
+    add("gainB", "B Level", -60, 12, 0, "dB");
+    add("panB", "B Pan", -100, 100, 100, "%");
+    flag("muteB", "B Mute");
+    flag("bypassB", "B Bypass");
     return layout;
 }
 
@@ -40,6 +52,14 @@ PluginProcessor::PluginProcessor()
                *parameters.getRawParameterValue("gateHysteresis") },
              *parameters.getRawParameterValue("outputGain"))
 {
+    const auto controls = [this](const juce::String& suffix)
+    {
+        return DualMixer::Controls { parameters.getRawParameterValue("gain" + suffix),
+                                     parameters.getRawParameterValue("pan" + suffix),
+                                     parameters.getRawParameterValue("mute" + suffix),
+                                     parameters.getRawParameterValue("bypass" + suffix) };
+    };
+    engine.connectDual(*parameters.getRawParameterValue("monoInput"), controls("A"), controls("B"));
     startTimerHz(30);
 }
 
@@ -60,33 +80,20 @@ bool PluginProcessor::isBusesLayoutSupported(const BusesLayout& layouts) const
 
 void PluginProcessor::prepareToPlay(double rate, int size)
 {
-    monoMix.reset(rate, 0.005);
-    monoMix.setCurrentAndTargetValue(monoInput->load());
     rateHz.store(rate);
     ticksToPercent = 100.0 * rate / static_cast<double>(juce::Time::getHighResolutionTicksPerSecond());
     loadPercent.store(0);
     lastFrames.store(size);
-    rack.prepare({ rate, static_cast<juce::uint32>(std::max(1, size)),
-                     static_cast<juce::uint32>(getTotalNumInputChannels()) });
+    const ProcessingBlock::Spec spec { rate, static_cast<juce::uint32>(std::max(1, size)),
+                                       static_cast<juce::uint32>(getTotalNumInputChannels()) };
+    rackB.prepare(spec);
+    rack.prepare(spec);
     setLatencySamples(engine.latencySamples());
 }
 
 void PluginProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBuffer&)
 {
     const auto start = juce::Time::getHighResolutionTicks();
-    if (buffer.getNumChannels() == 2 && buffer.getNumSamples() > 0)
-    {
-        monoMix.setTargetValue(monoInput->load());
-        if (monoMix.isSmoothing())
-        {
-            const auto* left = buffer.getReadPointer(0);
-            auto* right = buffer.getWritePointer(1);
-            for (int i = 0; i < buffer.getNumSamples(); ++i)
-                right[i] = std::lerp(right[i], left[i], monoMix.getNextValue());
-        }
-        else if (monoMix.getCurrentValue() > 0.5f)
-            buffer.copyFrom(1, 0, buffer, 0, 0, buffer.getNumSamples());
-    }
     engine.process(buffer);
     const auto frames = buffer.getNumSamples();
     if (frames > 0)
@@ -100,11 +107,22 @@ void PluginProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiB
     }
 }
 
+bool PluginProcessor::copyLaneAToB()
+{
+    auto chain = rack.save();
+    for (auto node : chain)
+        node.setProperty("id", juce::Uuid().toString(), nullptr);
+    return chain.getNumChildren() > 0 && rackB.restore(chain);
+}
+
 void PluginProcessor::getStateInformation(juce::MemoryBlock& data)
 {
     auto state = parameters.copyState();
-    state.setProperty("version", 2, nullptr);
+    state.setProperty("version", 3, nullptr);
     state.appendChild(rack.save(), nullptr);
+    juce::ValueTree lower("LaneB");
+    lower.appendChild(rackB.save(), nullptr);
+    state.appendChild(lower, nullptr);
     if (auto xml = state.createXml())
         copyXmlToBinary(*xml, data);
 }
@@ -115,20 +133,39 @@ void PluginProcessor::setStateInformation(const void* data, int size)
     if (!xml || !xml->hasTagName("PedalRack"))
         return;
     const auto version = xml->getIntAttribute("version");
-    if (version != 1 && version != 2)
+    if (version < 1 || version > 3)
         return;
     auto state = juce::ValueTree::fromXml(*xml);
     const auto chain = state.getChildWithName("Chain");
-    if (!rack.restore(version == 1 ? juce::ValueTree("Chain") : chain))
+    const auto lower = state.getChildWithName("LaneB");
+    const auto a = version == 1 ? juce::ValueTree("Chain") : chain;
+    // Legacy stereo projects ran the same block settings on both channels.
+    auto b = version < 3 ? juce::ValueTree("Chain") : lower.getChildWithName("Chain");
+    const auto mono = state.getChildWithProperty("id", "monoInput");
+    if (version == 2 && static_cast<float>(mono["value"]) < 0.5f && a.isValid())
+    {
+        b = a.createCopy();
+        for (auto node : b)
+            node.setProperty("id", juce::Uuid().toString(), nullptr);
+    }
+    if (!Rack::validState(a) || !Rack::validState(b))
         return;
+    rackB.restore(b);
+    rack.restore(a);
+    if (lower.isValid())
+        state.removeChild(lower, nullptr);
     if (chain.isValid())
         state.removeChild(chain, nullptr);
     if (!state.getChildWithProperty("id", "monoInput").isValid())
         parameters.getParameter("monoInput")->setValueNotifyingHost(0.0f);
-    for (const auto* id : { "namCalibration", "interfaceInput" })
+    for (const auto* id : { "namCalibration", "interfaceInput", "gainA", "panA", "muteA", "bypassA",
+                            "gainB", "panB", "muteB", "bypassB" })
         if (!state.getChildWithProperty("id", id).isValid())
             if (auto* param = parameters.getParameter(id))
                 param->setValueNotifyingHost(param->getDefaultValue());
+    const auto obsolete = state.getChildWithProperty("id", "dual");
+    if (obsolete.isValid())
+        state.removeChild(obsolete, nullptr);
     parameters.replaceState(state);
 }
 

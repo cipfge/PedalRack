@@ -185,11 +185,11 @@ void SignalChain::stop()
     reclaim();
 }
 
-void SignalChain::beginBuffer() noexcept
+void SignalChain::beginBuffer(bool inactive) noexcept
 {
     const auto next = published.load(std::memory_order_acquire);
     const auto& order = orders[next];
-    if (!running)
+    if (!running || inactive)
         fadeLeft = 0;
     else if (active != next && std::any_of(order.outgoing.begin(), order.outgoing.end(),
                                            [](size_t slot) { return slot != 0; }))
