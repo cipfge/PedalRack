@@ -4,7 +4,7 @@
 
 struct CompressorControls
 {
-    std::atomic<float> sustain { 5 }, attack { 5 }, levelDb { 0 };
+    std::atomic<float> sensitivity { 5 }, levelDb { 0 };
     std::atomic<float> reductionDb { 0 };
 };
 
@@ -23,7 +23,7 @@ public:
 
 private:
     void updateTargets() noexcept;
-    juce::SmoothedValue<float> sustain, attackRate, level, mix;
-    float sampleRate = 48000, releaseRate = 0, peakDecay = 0;
-    float envelope = 0, reduction = 0;
+    juce::SmoothedValue<float> sensitivity, level, mix;
+    float attackRate = 0, releaseRate = 0;
+    float reduction = 0;
 };

@@ -32,8 +32,8 @@ String pedalName(Rack::Type type)
 
 RackLook::PedalArt pedalArt(Rack::Type type)
 {
-    if (type == Rack::Type::compressor) return { "COMP", Colour(0xff2879cd) };
-    if (type == Rack::Type::distortion) return { "DIST", Colour(0xffe25824) };
+    if (type == Rack::Type::compressor) return { "COMP", Colour(0xffcf3039), 2 };
+    if (type == Rack::Type::distortion) return { "DIST", Colour(0xffe4ae24), 2 };
     return { "OD", Colour(0xff199865) };
 }
 
@@ -319,7 +319,6 @@ PluginEditor::View::View(PluginProcessor& p, Theme style)
         auto& slider = pedalSliders[i];
         addAndMakeVisible(slider);
         knob(slider);
-        slider.setBounds(400 + static_cast<int>(i) * 233, 444, 170, 181);
         slider.setRange(0, 10, 0.1);
         slider.setNumDecimalPlacesToDisplay(1);
         slider.setDoubleClickReturnValue(true, 5.0);
@@ -334,7 +333,7 @@ PluginEditor::View::View(PluginProcessor& p, Theme style)
                 db = (v - 5.0f) * (v < 5.0f ? 12.0f : 2.4f);
             }
             else if (compressor)
-                (i == 0 ? compressor->sustain : compressor->attack) = v;
+                compressor->sensitivity = v;
             else
                 (i == 0 ? pedal->drive : pedal->tone) = v * 10.0f;
             changed();
@@ -512,11 +511,16 @@ void PluginEditor::View::refresh()
     calibrate.setEnabled(hasCalibration);
     calibrate.setAlpha(hasCalibration ? 1.0f : 0.4f);
     interfaceInput.setVisible(nam);
+    const bool twoKnobs = compressor || (row && row->type == Rack::Type::distortion);
     for (size_t n = 0; n < pedalSliders.size(); ++n)
     {
         auto& slider = pedalSliders[n];
-        slider.setVisible(pedal || compressor);
-        if ((!pedal && !compressor) || slider.isMouseButtonDown())
+        slider.setVisible((pedal || compressor) && !(twoKnobs && n == 1));
+        if (!slider.isVisible())
+            continue;
+        const int x = twoKnobs ? (n == 2 ? 447 : 797) : 400 + static_cast<int>(n) * 233;
+        slider.setBounds(x, 444, 170, 181);
+        if (slider.isMouseButtonDown())
             continue;
         if (n == 2)
         {
@@ -524,7 +528,7 @@ void PluginEditor::View::refresh()
             slider.setValue(5.0f + db / (db < 0 ? 12.0f : 2.4f), dontSendNotification);
         }
         else if (compressor)
-            slider.setValue((n == 0 ? compressor->sustain : compressor->attack).load(), dontSendNotification);
+            slider.setValue(compressor->sensitivity.load(), dontSendNotification);
         else
             slider.setValue((n == 0 ? pedal->drive : pedal->tone).load() / 10.0f, dontSendNotification);
     }
@@ -888,13 +892,16 @@ void PluginEditor::View::drawPanel(Graphics& g)
             g.fillRoundedRectangle(38, 616, 268, 7, 3);
             g.setColour(look.accent());
             if (db > 0.05f)
-                g.fillRoundedRectangle(38, 616, 268 * std::min(db / 30.0f, 1.0f), 7, 3);
+                g.fillRoundedRectangle(38, 616, 268 * std::min(db / 36.0f, 1.0f), 7, 3);
         }
         g.setColour(RackLook::line);
         g.drawVerticalLine(338, 415, 627);
-        const std::array names { compressor ? "Sustain" : "Drive", compressor ? "Attack" : "Tone", "Level" };
+        const bool distortion = row.type == Rack::Type::distortion;
+        const std::array names { compressor ? "Sensitivity" : distortion ? "Distortion" : "Drive",
+                                 "Tone", (compressor || distortion) ? "Output" : "Level" };
         for (size_t i = 0; i < pedalSliders.size(); ++i)
-            text(g, names[i], pedalSliders[i].getBounds().withY(405).withHeight(36), 20);
+            if (pedalSliders[i].isVisible())
+                text(g, names[i], pedalSliders[i].getBounds().withY(405).withHeight(36), 20);
         return;
     }
     text(g, ir ? "CABINET IR" : "NAM CAPTURE", { 102, 335, 388, 52 }, 24, Colours::white, Justification::centredLeft);

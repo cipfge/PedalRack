@@ -1,5 +1,7 @@
 #include "PluginProcessor.h"
 #include "PluginEditor.h"
+#include "DSP/OverdriveBlock.h"
+#include "DSP/DistortionBlock.h"
 #include <thread>
 #include <iostream>
 
@@ -121,7 +123,7 @@ private:
 
     void compression()
     {
-        beginTest("Compressor ratio, stereo linking, attack, release and bypass");
+        beginTest("Compressor sensitivity, stereo linking, attack, release and bypass");
         for (double rate : { 44100.0, 48000.0, 88200.0, 96000.0 })
         {
             CompressorBlock block;
@@ -137,21 +139,36 @@ private:
                 expectWithinAbsoluteError(buffer.getSample(0, n), -0.25f * buffer.getSample(1, n), 0.000001f);
                 return buffer.getSample(1, n);
             };
-            const auto slow = run(1, 17);
-            block.controls->attack = 0;
+            const auto advance = [&](float peak, double seconds)
+            {
+                int remaining = juce::roundToInt(rate * seconds);
+                while (remaining > 0)
+                {
+                    const int count = std::min(remaining, 257);
+                    run(peak, static_cast<size_t>(count));
+                    remaining -= count;
+                }
+            };
+            advance(1, 0.05);
+            const auto medium = block.controls->reductionDb.load();
+            block.controls->sensitivity = 10;
             block.reset();
-            expect(run(1, 17) < slow);
-            for (int i = 0; i < 32; ++i)
-                run(1, 257);
-            expectWithinAbsoluteError(block.controls->reductionDb.load(), 12.0f, 0.01f);
-            expectWithinAbsoluteError(run(1, 1), juce::Decibels::decibelsToGain(-12.0f), 0.001f);
-            run(0, 257);
-            expect(block.controls->reductionDb > 10);
-            for (int i = 0; i < 480; ++i)
-                run(0, 257);
-            expect(block.controls->reductionDb < 0.01f);
+            advance(1, 0.005);
+            expectWithinAbsoluteError(block.controls->reductionDb.load(), 36.0f * (1.0f - std::exp(-1.0f)), 0.06f);
+            advance(1, 0.06);
+            const float full = block.controls->reductionDb.load();
+            expect(medium > 0 && medium < full);
+            expectWithinAbsoluteError(full, 36.0f, 0.01f);
+            advance(0, 1.0);
+            expectWithinAbsoluteError(block.controls->reductionDb.load(), full * std::exp(-1.0f), 0.02f);
+
+            block.controls->levelDb = -60;
+            block.reset();
+            expect(run(1, 257) == 0);
+            advance(1, 0.06);
+            expectWithinAbsoluteError(block.controls->reductionDb.load(), full, 0.01f);
             block.controls->levelDb = -6;
-            block.controls->sustain = 0;
+            block.controls->sensitivity = 0;
             block.reset();
             expectWithinAbsoluteError(run(1, 257), juce::Decibels::decibelsToGain(-6.0f), 0.00001f);
             block.setBypassed(true);
@@ -172,17 +189,23 @@ private:
         auto& rack = processor.rack;
         rack.add(Rack::Type::nam);
         const auto key = rack.add(Rack::Type::compressor, true);
+        auto legacy = rack.save();
+        auto node = legacy.getChild(0);
+        node.removeProperty("sensitivity", nullptr);
+        node.setProperty("sustain", 8, nullptr);
+        node.setProperty("attack", 3, nullptr);
+        expect(rack.restore(legacy));
         auto controls = rack.items().front().compressor;
-        controls->sustain = 8;
-        controls->attack = 3;
+        expect(controls->sensitivity == 8);
+        expect(!rack.save().getChild(0).hasProperty("attack"));
         controls->levelDb = 6;
         const auto copy = rack.duplicate(key);
-        controls->sustain = 2;
+        controls->sensitivity = 2;
         expect(rack.bypass(copy, true) && rack.move(copy, 1));
         expect(rack.restore(rack.save()));
         const auto rows = rack.items();
-        expect(rows.size() == 3 && rows[0].compressor->sustain == 2 && rows[2].bypass
-               && rows[2].compressor->sustain == 8 && rows[2].compressor->attack == 3
+        expect(rows.size() == 3 && rows[0].compressor->sensitivity == 2 && rows[2].bypass
+               && rows[2].compressor->sensitivity == 8
                && rows[2].compressor->levelDb == 6);
         expect(rack.remove(copy));
         processor.prepareToPlay(48000, 64);
@@ -190,9 +213,9 @@ private:
         fill(audio, 1);
         juce::MidiBuffer midi;
         processor.processBlock(audio, midi);
-        // Sustain 2 sets a -4 dB threshold. At 4:1 the restored +6 dB level gives +3 dB net.
-        expectWithinAbsoluteError(rows[0].compressor->reductionDb.load(), 3.0f, 0.01f);
-        expectWithinAbsoluteError(audio.getSample(0, 1023), juce::Decibels::decibelsToGain(3.0f), 0.001f);
+        const float reduction = rows[0].compressor->reductionDb.load();
+        expect(reduction > 0);
+        expectWithinAbsoluteError(audio.getSample(0, 1023), juce::Decibels::decibelsToGain(3.6f + 6.0f - reduction), 0.001f);
     }
 
     void gateControls()
@@ -315,8 +338,8 @@ private:
         const auto upper = processor.rack.items().front();
         const auto lower = processor.rackB.items().front();
         expect(lower.key != upper.key && lower.compressor != upper.compressor);
-        lower.compressor->attack = 8;
-        expect(upper.compressor->attack == 5);
+        lower.compressor->sensitivity = 8;
+        expect(upper.compressor->sensitivity == 5);
 
         beginTest("Missing capture in B leaves A audible, including after recall");
         PluginProcessor missing;
@@ -354,9 +377,11 @@ private:
     void pedals()
     {
         beginTest("Drive pedals, independent channels and latency-aligned bypass");
-        for (const bool hard : { false, true })
+        OverdriveBlock overdrive;
+        DistortionBlock distortion;
+        const std::array<std::reference_wrapper<DriveBlock>, 2> driveBlocks { overdrive, distortion };
+        for (DriveBlock& block : driveBlocks)
         {
-            DriveBlock block(hard);
             for (const auto rate : { 44100.0, 48000.0, 88200.0, 96000.0 })
             {
                 for (const unsigned channels : { 1u, 2u })
@@ -395,9 +420,9 @@ private:
             }
         }
         beginTest("Drive, tone and level response");
-        for (const bool hard : { false, true })
+        for (DriveBlock& block : driveBlocks)
         {
-            DriveBlock block(hard);
+            block.setBypassed(false);
             block.prepare({ 48000, 512, 1 });
             const auto response = [&](float drive, float tone, float db)
             {
@@ -412,14 +437,31 @@ private:
                 return audio.getRMSLevel(0, 256, 256);
             };
             const float loud = response(100, 100, 0);
+            auto copy = block.duplicate();
+            expect(copy->getTypeId() == block.getTypeId());
+            expect(copy->getInstanceId() != block.getInstanceId());
             expect(loud > response(0, 100, 0));
-            expect(loud > 2 * response(100, 0, 0));
+            if (&block == &distortion)
+            {
+                expectWithinAbsoluteError(response(100, 0, 0), loud, 0.000001f);
+                expect(response(100, 50, -60) == 0.0f);
+            }
+            else
+                expect(loud > 2 * response(100, 0, 0));
             expectWithinAbsoluteError(response(100, 100, -6), loud * juce::Decibels::decibelsToGain(-6.0f), 0.0001f);
         }
         beginTest("Pedal rack ordering, independent controls, persistence and latency");
         PluginProcessor processor;
         auto& rack = processor.rack;
         rack.add(Rack::Type::distortion);
+        auto legacyDistortion = rack.save();
+        legacyDistortion.getChild(0).setProperty("drive", 68, nullptr);
+        legacyDistortion.getChild(0).setProperty("tone", 21, nullptr);
+        legacyDistortion.getChild(0).setProperty("level", -4, nullptr);
+        expect(rack.restore(legacyDistortion));
+        const auto migrated = rack.save().getChild(0);
+        expect(!migrated.hasProperty("tone") && static_cast<float>(migrated["drive"]) == 68
+               && static_cast<float>(migrated["level"]) == -4);
         const auto key = rack.add(Rack::Type::overdrive, true);
         auto od = rack.items().front().pedal;
         od->drive = 78;
@@ -436,7 +478,7 @@ private:
                && rows[2].pedal->levelDb == -6);
         expect(!rack.load(key, juce::File::getCurrentWorkingDirectory().getChildFile("lstm.nam")));
         processor.prepareToPlay(48000, 64);
-        DriveBlock reference(false);
+        OverdriveBlock reference;
         reference.prepare({ 48000, 64, 2 });
         expect(processor.getLatencySamples() == 3 * reference.latencySamples());
         Buffer data(2, 513);

@@ -1,4 +1,6 @@
 #include "Rack.h"
+#include "../DSP/DistortionBlock.h"
+#include "../DSP/OverdriveBlock.h"
 
 namespace
 {
@@ -316,14 +318,14 @@ juce::ValueTree Rack::encode(const Slot& slot)
     node.setProperty("bypass", item.bypass, nullptr);
     if (item.compressor)
     {
-        node.setProperty("sustain", item.compressor->sustain.load(), nullptr);
-        node.setProperty("attack", item.compressor->attack.load(), nullptr);
+        node.setProperty("sensitivity", item.compressor->sensitivity.load(), nullptr);
         node.setProperty("level", item.compressor->levelDb.load(), nullptr);
     }
     else if (item.pedal)
     {
         node.setProperty("drive", item.pedal->drive.load(), nullptr);
-        node.setProperty("tone", item.pedal->tone.load(), nullptr);
+        if (item.type == Type::overdrive)
+            node.setProperty("tone", item.pedal->tone.load(), nullptr);
         node.setProperty("level", item.pedal->levelDb.load(), nullptr);
     }
     else if (item.ir)
@@ -362,18 +364,23 @@ Rack::Slot Rack::decode(const juce::ValueTree& node)
         item.type = Type::compressor;
         auto block = std::make_unique<CompressorBlock>();
         item.compressor = block->controls;
-        if (node.hasProperty("sustain")) item.compressor->sustain = bounded("sustain", 0, 10);
-        if (node.hasProperty("attack")) item.compressor->attack = bounded("attack", 0, 10);
+        const auto key = node.hasProperty("sensitivity") ? "sensitivity" : "sustain";
+        if (node.hasProperty(key)) item.compressor->sensitivity = bounded(key, 0, 10);
         item.compressor->levelDb = bounded("level", -60, 12);
         slot.entry = { block->getInstanceId(), std::move(block) };
     }
     else if (node.hasType("Overdrive") || node.hasType("Distortion"))
     {
         item.type = node.hasType("Distortion") ? Type::distortion : Type::overdrive;
-        auto block = std::make_unique<DriveBlock>(item.type == Type::distortion);
+        std::unique_ptr<DriveBlock> block;
+        if (item.type == Type::distortion)
+            block = std::make_unique<DistortionBlock>();
+        else
+            block = std::make_unique<OverdriveBlock>();
         item.pedal = block->controls;
         if (node.hasProperty("drive")) item.pedal->drive = bounded("drive", 0, 100);
-        if (node.hasProperty("tone")) item.pedal->tone = bounded("tone", 0, 100);
+        if (item.type == Type::overdrive && node.hasProperty("tone"))
+            item.pedal->tone = bounded("tone", 0, 100);
         item.pedal->levelDb = bounded("level", -60, 12);
         slot.entry = { block->getInstanceId(), std::move(block) };
     }

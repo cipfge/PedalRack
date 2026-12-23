@@ -173,8 +173,9 @@ void RackLook::drawPedal(Graphics& g, Rectangle<int> area, PedalArt art, Colour 
     }
     g.setColour(minimal ? ink : body.brighter());
     g.drawRoundedRectangle(4, 2, 96, 142, 8, 2);
-    for (float x : { 22.0f, 52.0f, 82.0f })
+    for (int i = 0; i < art.knobs; ++i)
     {
+        const float x = art.knobs == 2 ? 30.0f + 44.0f * i : 22.0f + 30.0f * i;
         g.setColour(Colour(0xff191919));
         g.fillEllipse(x-11, 16, 22, 22);
         g.setColour(ink);

@@ -59,6 +59,10 @@ target_sources(PedalRack PRIVATE
     Source/DSP/CompressorBlock.cpp
     Source/DSP/DriveBlock.h
     Source/DSP/DriveBlock.cpp
+    Source/DSP/OverdriveBlock.h
+    Source/DSP/OverdriveBlock.cpp
+    Source/DSP/DistortionBlock.h
+    Source/DSP/DistortionBlock.cpp
     Source/DSP/IRBlock.h
     Source/DSP/IRBlock.cpp
     Source/Engine/IRLoader.h

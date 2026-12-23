@@ -10,7 +10,7 @@ public:
     bool minimal = false;
     juce::Colour accent() const { return minimal ? juce::Colour(0xff99f5cc) : cyan; }
     juce::Slider::SliderLayout getSliderLayout(juce::Slider&) override;
-    struct PedalArt { const char* label; juce::Colour body; };
+    struct PedalArt { const char* label; juce::Colour body; int knobs = 3; };
     void drawPedal(juce::Graphics&, juce::Rectangle<int>, PedalArt, juce::Colour, bool bypass);
     static void drawModule(juce::Graphics&, juce::Rectangle<int>, bool cabinet, juce::Colour);
     void drawRotarySlider(juce::Graphics&, int, int, int, int, float, float, float, juce::Slider&) override;
