@@ -18,6 +18,11 @@ void text(Graphics& g, const String& s, Rectangle<int> area, float size,
     g.drawText(s, area, alignment, true);
 }
 
+File themeFile()
+{
+    return File::getSpecialLocation(File::userApplicationDataDirectory).getChildFile("PedalRack/theme.txt");
+}
+
 void knob(Slider& s)
 {
     s.setSliderStyle(Slider::RotaryHorizontalVerticalDrag);
@@ -30,7 +35,7 @@ void knob(Slider& s)
 class PluginEditor::View final : public Component, private Timer, public FileDragAndDropTarget
 {
 public:
-    explicit View(PluginProcessor&);
+    View(PluginProcessor&, Theme);
     ~View() override { stopTimer(); setLookAndFeel(nullptr); }
     void paint(Graphics&) override;
     void mouseMove(const MouseEvent& e) override
@@ -52,6 +57,7 @@ public:
 private:
     void timerCallback() override;
     void refresh();
+    void applyTheme(Theme);
     void changed();
     void select(const Rack::Key&);
     void add(Rack::Type, bool front = false);
@@ -80,6 +86,7 @@ private:
     Image amp, cabinet;
     int first = 0, drop = -1, tick = 0;
     std::array<float, 4> levels {};
+    ComboBox theme;
     TextButton remove { "Remove" }, copy { "Duplicate" },
                up { "Move left" }, down { "Move right" }, load, prev { "<" }, next { ">" };
     ToggleButton mono { "Mono (L)" }, enabled, normalise { "Normalize" }, lite { "Use A2 Lite" }, gate { "Noise gate" };
@@ -92,8 +99,8 @@ private:
     State::ButtonAttachment gateAttachment, monoAttachment;
 };
 
-PluginEditor::PluginEditor(PluginProcessor& p)
-    : AudioProcessorEditor(p), view(std::make_unique<View>(p))
+PluginEditor::PluginEditor(PluginProcessor& p, Theme style)
+    : AudioProcessorEditor(p), view(std::make_unique<View>(p, style))
 {
     addAndMakeVisible(*view);
     setResizable(true, true);
@@ -110,7 +117,7 @@ void PluginEditor::resized()
                                               getHeight() / static_cast<float>(designHeight)));
 }
 
-PluginEditor::View::View(PluginProcessor& p)
+PluginEditor::View::View(PluginProcessor& p, Theme style)
     : owner(p), rack(p.rack), amp(ImageCache::getFromMemory(RackArt::NAM_png, RackArt::NAM_pngSize)),
       cabinet(ImageCache::getFromMemory(RackArt::IR_png, RackArt::IR_pngSize)),
       gateAttachment(owner.parameters, "gateEnabled", gate),
@@ -212,11 +219,38 @@ PluginEditor::View::View(PluginProcessor& p)
             changed();
         };
     }
+    theme.setName("Theme");
+    theme.addItem("Classic", 1);
+    theme.addItem("Minimalistic", 2);
+    theme.setBounds(701, 11, 150, 34);
+    theme.setColour(ComboBox::backgroundColourId, Colour(0xff202224));
+    theme.setColour(ComboBox::outlineColourId, RackLook::line);
+    addAndMakeVisible(theme);
+    if (style == Theme::saved)
+        style = themeFile().loadFileAsString().trim() == "Minimalistic" ? Theme::minimalistic : Theme::classic;
+    applyTheme(style);
+    theme.onChange = [this]
+    {
+        applyTheme(theme.getSelectedId() == 2 ? Theme::minimalistic : Theme::classic);
+        const auto file = themeFile();
+        if (file.getParentDirectory().createDirectory().wasOk())
+            file.replaceWithText(theme.getText());
+    };
     enabled.setTitle("Block enabled");
     enabled.setTooltip("Enable or bypass the selected block");
     refresh();
     timerCallback();
     startTimerHz(30);
+}
+
+void PluginEditor::View::applyTheme(Theme style)
+{
+    look.minimal = style == Theme::minimalistic;
+    theme.setSelectedId(look.minimal ? 2 : 1, dontSendNotification);
+    look.setColour(Slider::textBoxBackgroundColourId, look.minimal ? Colours::transparentBlack : Colour(0xff111417));
+    look.setColour(Slider::textBoxOutlineColourId, look.minimal ? Colours::transparentBlack : RackLook::line);
+    sendLookAndFeelChange();
+    repaint();
 }
 
 int PluginEditor::View::index() const
@@ -235,7 +269,8 @@ Rectangle<int> PluginEditor::View::tile(int i) const
 Rectangle<int> PluginEditor::View::powerBox(int i) const
 {
     const auto area = tile(i);
-    const auto right = rows[static_cast<size_t>(i)].ir ? area.getCentreX() + 92 : area.getRight();
+    const auto right = !look.minimal && rows[static_cast<size_t>(i)].ir
+        ? area.getCentreX() + std::min(92, area.getWidth()/2) : area.getRight();
     return { right - 34, 84, 30, 30 };
 }
 
@@ -364,11 +399,27 @@ void PluginEditor::View::refresh()
 void PluginEditor::View::drawMeters(Graphics& g, int x, bool input)
 {
     const bool active = selected == (input ? inputKey : outputKey);
+    if (look.minimal)
+    {
+        text(g, input ? "INPUT" : "OUTPUT", { x, 80, 104, 24 }, 17, active ? look.accent() : Colours::white);
+        for (int c = 0; c < 2; ++c)
+        {
+            const auto db = Decibels::gainToDecibels(levels[static_cast<size_t>(c + (input ? 0 : 2))]);
+            const float height = std::clamp(db + 60.0f, 0.0f, 60.0f) * 2.6f;
+            const float px = static_cast<float>(x + 36 + c * 19);
+            g.setColour(Colour(0xff333333));
+            g.fillRoundedRectangle(px, 120, 13, 156, 4);
+            g.setColour(db >= 0 ? Colour(0xffff5654) : look.accent());
+            if (height > 0)
+                g.fillRoundedRectangle(px, 276-height, 13, height, 4);
+        }
+        return;
+    }
     g.setColour(Colour(0xff101418));
     g.fillRoundedRectangle(x + 4.0f, 72, 96, 238, 9);
-    g.setColour(active ? RackLook::cyan : RackLook::line);
+    g.setColour(active ? look.accent() : RackLook::line);
     g.drawRoundedRectangle(x + 4.0f, 72, 96, 238, 9, 1.3f);
-    text(g, input ? "INPUT" : "OUTPUT", { x, 80, 104, 24 }, 17, active ? RackLook::cyan : Colours::white);
+    text(g, input ? "INPUT" : "OUTPUT", { x, 80, 104, 24 }, 17, active ? look.accent() : Colours::white);
     for (int db : { 0, -6, -12, -18, -24, -36, -48, -60 })
         text(g, String(db), { x + 7, 103 - db * 168 / 60, 30, 14 }, 12, RackLook::muted, Justification::centredRight);
     for (int c = 0; c < 2; ++c)
@@ -387,10 +438,13 @@ void PluginEditor::View::drawMeters(Graphics& g, int x, bool input)
 
 void PluginEditor::View::drawChain(Graphics& g)
 {
-    g.setColour(Colour(0xff353b40));
-    for (int x = 120; x < 1000; x += 16)
-        for (int y = 70; y < 320; y += 16)
-            g.fillRect(x, y, 1, 1);
+    if (!look.minimal)
+    {
+        g.setColour(Colour(0xff353b40));
+        for (int x = 120; x < 1000; x += 16)
+            for (int y = 70; y < 320; y += 16)
+                g.fillRect(x, y, 1, 1);
+    }
     g.setColour(Colour(0xff89949b));
     g.drawHorizontalLine(174, 100, 1020);
     drawMeters(g, 9, true);
@@ -400,6 +454,16 @@ void PluginEditor::View::drawChain(Graphics& g)
         const auto plus = addBox(front);
         if (plus.isEmpty())
             continue;
+        if (look.minimal)
+        {
+            const auto circle = plus.reduced(13).toFloat();
+            g.setColour(Colour(0xff121212));
+            g.fillEllipse(circle);
+            g.setColour(RackLook::muted);
+            g.drawEllipse(circle, 2);
+            text(g, "+", plus, 28);
+            continue;
+        }
         g.setColour(Colour(0xff121619));
         g.fillRoundedRectangle(plus.toFloat(), 10);
         g.setColour(RackLook::muted);
@@ -417,46 +481,71 @@ void PluginEditor::View::drawChain(Graphics& g)
         const auto* item = rows.empty() ? nullptr : &rows[static_cast<size_t>(i)];
         const bool cab = item ? item->ir != nullptr : i == 1;
         const bool active = item && item->key == selected;
-        const auto art = cab ? box.withSizeKeepingCentre(std::min(184, box.getWidth()), 183) : box;
-        if (active || drop == i)
-        {
-            g.setColour(RackLook::cyan.withAlpha(drop == i ? 0.26f : 0.06f));
-            g.fillRoundedRectangle(art.toFloat(), 10);
-            g.setColour(RackLook::cyan);
-            g.drawRoundedRectangle(art.toFloat(), 10, 2.5f);
-        }
-        g.setOpacity(item && item->bypass ? 0.32f : 1.0f);
-        g.drawImageWithin(cab ? cabinet : amp, cx - art.getWidth()/2 + 5, 84, art.getWidth()-10, 171,
-                          RectanglePlacement::centred);
-        g.setOpacity(1);
-        if (item)
-        {
-            const auto power = powerBox(i);
-            g.setColour(Colour(0xff101417));
-            g.fillRoundedRectangle(power.toFloat(), 6);
-            g.setColour(item->bypass ? RackLook::line : RackLook::cyan);
-            g.drawRoundedRectangle(power.toFloat(), 6, 1.4f);
-            RackLook::power(g, power.getCentre().toFloat(), !item->bypass);
-        }
         const String label = cab ? "IR" : "NAM";
-        text(g, label, { cx-78, 265, 156, 25 }, 21,
-             active || !item ? RackLook::cyan : Colours::white);
+        if (look.minimal)
+        {
+            const auto colour = active || drop == i ? look.accent() : RackLook::muted;
+            g.setColour(Colour(0xff1d1d1d));
+            g.fillRoundedRectangle(box.toFloat(), 7);
+            g.setColour(colour);
+            g.drawRoundedRectangle(box.toFloat(), 7, active || drop == i ? 2.0f : 1.0f);
+            RackLook::drawModule(g, box.reduced(16, 0).withTrimmedTop(32).withTrimmedBottom(39),
+                                 cab, item && item->bypass ? RackLook::line : colour);
+            text(g, label, box.withTrimmedTop(144), 20);
+            if (item)
+                look.power(g, powerBox(i).getCentre().toFloat(), !item->bypass);
+        }
+        else
+        {
+            const auto art = cab ? box.withSizeKeepingCentre(std::min(184, box.getWidth()), 183) : box;
+            if (active || drop == i)
+            {
+                g.setColour(look.accent().withAlpha(drop == i ? 0.26f : 0.06f));
+                g.fillRoundedRectangle(art.toFloat(), 10);
+                g.setColour(look.accent());
+                g.drawRoundedRectangle(art.toFloat(), 10, 2.5f);
+            }
+            g.setOpacity(item && item->bypass ? 0.32f : 1.0f);
+            g.drawImageWithin(cab ? cabinet : amp, cx - art.getWidth()/2 + 5, 84, art.getWidth()-10, 171,
+                              RectanglePlacement::centred);
+            g.setOpacity(1);
+            if (item)
+            {
+                const auto power = powerBox(i);
+                g.setColour(Colour(0xff101417));
+                g.fillRoundedRectangle(power.toFloat(), 6);
+                g.setColour(item->bypass ? RackLook::line : look.accent());
+                g.drawRoundedRectangle(power.toFloat(), 6, 1.4f);
+                look.power(g, power.getCentre().toFloat(), !item->bypass);
+            }
+            text(g, label, { cx-78, 265, 156, 25 }, 21,
+                 active || !item ? look.accent() : Colours::white);
+        }
         if (item)
         {
             auto sub = item->file.getFileNameWithoutExtension();
             if (item->a2)
                 sub = (item->lite ? "Lite / " : "Full / ") + sub;
-            text(g, item->loading ? "Loading..." : sub, box.withY(291).withHeight(19), 14, RackLook::muted);
+            text(g, item->loading ? "Loading..." : sub, box.withY(look.minimal ? 271 : 291).withHeight(19), 14, RackLook::muted);
         }
     }
 }
 
 void PluginEditor::View::drawPanel(Graphics& g)
 {
-    g.setGradientFill(ColourGradient(Colour(0xff22272c), 0, 330, Colour(0xff101316), 0, 650, false));
-    g.fillRoundedRectangle(8, 330, 1104, 321, 10);
-    g.setColour(RackLook::line);
-    g.drawRoundedRectangle(8, 330, 1104, 321, 10, 1.5f);
+    if (look.minimal)
+    {
+        g.setColour(Colour(0xff202020));
+        g.fillRect(0, 330, designWidth, 321);
+        g.setColour(RackLook::line);
+    }
+    else
+    {
+        g.setGradientFill(ColourGradient(Colour(0xff22272c), 0, 330, Colour(0xff101316), 0, 650, false));
+        g.fillRoundedRectangle(8, 330, 1104, 321, 10);
+        g.setColour(RackLook::line);
+        g.drawRoundedRectangle(8, 330, 1104, 321, 10, 1.5f);
+    }
     g.drawHorizontalLine(393, 24, 1096);
     const bool input = selected == inputKey, output = selected == outputKey;
     if (input || output)
@@ -479,7 +568,7 @@ void PluginEditor::View::drawPanel(Graphics& g)
                 const auto db = Decibels::gainToDecibels(levels[static_cast<size_t>(c + 2)]);
                 text(g, c ? "RIGHT PEAK" : "LEFT PEAK", { x, 466, 150, 25 }, 15, RackLook::muted);
                 text(g, Decibels::toString(db, 1, -60.0f), { x, 497, 150, 47 }, 30,
-                     db >= 0 ? Colour(0xffff5654) : RackLook::cyan);
+                     db >= 0 ? Colour(0xffff5654) : look.accent());
             }
         }
         return;
@@ -490,7 +579,10 @@ void PluginEditor::View::drawPanel(Graphics& g)
     g.drawVerticalLine(ir ? 249 : 515, 415, 627);
     if (ir)
     {
-        g.drawImageWithin(cabinet, 18, 409, 224, 225, RectanglePlacement::centred);
+        if (look.minimal)
+            RackLook::drawModule(g, { 48, 445, 160, 160 }, true, RackLook::muted);
+        else
+            g.drawImageWithin(cabinet, 18, 409, 224, 225, RectanglePlacement::centred);
         text(g, "IMPULSE RESPONSE", { 276, 415, 260, 30 }, 15, RackLook::muted, Justification::centredLeft);
         g.setColour(RackLook::line);
         g.drawVerticalLine(561, 415, 627);
@@ -500,7 +592,10 @@ void PluginEditor::View::drawPanel(Graphics& g)
     }
     else
     {
-        g.drawImageWithin(amp, 24, 403, 478, 236, RectanglePlacement::centred);
+        if (look.minimal)
+            RackLook::drawModule(g, { 95, 440, 330, 165 }, false, RackLook::muted);
+        else
+            g.drawImageWithin(amp, 24, 403, 478, 236, RectanglePlacement::centred);
         text(g, "NEURAL AMP MODELER", { 555, 415, 400, 30 }, 15, RackLook::muted, Justification::centredLeft);
         if (!lite.isVisible())
             text(g, "Mono model  /  Independent stereo processing", { 555, 562, 450, 30 }, 16,
@@ -511,19 +606,19 @@ void PluginEditor::View::drawPanel(Graphics& g)
 void PluginEditor::View::paint(Graphics& g)
 {
     g.setImageResamplingQuality(Graphics::highResamplingQuality);
-    g.fillAll(Colour(0xff0c0f12));
-    g.setColour(Colour(0xff161a1e));
+    g.fillAll(Colour(look.minimal ? 0xff121212 : 0xff0c0f12));
+    g.setColour(Colour(look.minimal ? 0xff121212 : 0xff161a1e));
     g.fillRect(0, 0, designWidth, 56);
     g.setColour(RackLook::line);
     g.drawHorizontalLine(56, 0, designWidth);
     text(g, "PEDALRACK", { 24, 2, 230, 50 }, 32, Colours::white, Justification::centredLeft, Font::bold | Font::italic);
-    text(g, rows.empty() ? "Drop a NAM or WAV file to start" : "Signal Chain", { 300, 2, 520, 50 }, 20);
+    text(g, rows.empty() ? "Drop a NAM or WAV file to start" : "Signal Chain", { 268, 2, 420, 50 }, 20);
     text(g, mono.isVisible() ? "Stereo" : "Mono input", { 849, 8, mono.isVisible() ? 105 : 246, 40 },
          16, Colours::white, Justification::centredRight);
     drawChain(g);
     drawPanel(g);
     text(g, "DSP   " + String(owner.processingLoad(), 1) + "%", { 914, 659, 180, 37 }, 17,
-         RackLook::cyan, Justification::centredRight);
+         look.accent(), Justification::centredRight);
 }
 
 void PluginEditor::View::showMenu(bool adding, bool front)

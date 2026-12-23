@@ -1,4 +1,5 @@
 #include "PluginProcessor.h"
+#include "PluginEditor.h"
 #include <thread>
 #include <iostream>
 
@@ -408,12 +409,16 @@ int main(int argc, char** argv)
             juce::MidiBuffer midi;
             fill(buffer, 0.25f);
             processor.processBlock(buffer, midi);
-            std::unique_ptr<juce::AudioProcessorEditor> editor(processor.createEditor());
-            auto image = editor->createComponentSnapshot(editor->getLocalBounds());
-            auto stream = output.getChildFile(juce::String(panel) + ".png").createOutputStream();
-            if (!stream || !stream->setPosition(0) || stream->truncate().failed()
-                || !juce::PNGImageFormat().writeImageToStream(image, *stream))
-                return 2;
+            for (auto style : { PluginEditor::Theme::classic, PluginEditor::Theme::minimalistic })
+            {
+                PluginEditor editor(processor, style);
+                const auto suffix = style == PluginEditor::Theme::classic ? ".png" : "-minimal.png";
+                auto image = editor.createComponentSnapshot(editor.getLocalBounds());
+                auto stream = output.getChildFile(juce::String(panel) + suffix).createOutputStream();
+                if (!stream || !stream->setPosition(0) || stream->truncate().failed()
+                    || !juce::PNGImageFormat().writeImageToStream(image, *stream))
+                    return 2;
+            }
         }
         return 0;
     }

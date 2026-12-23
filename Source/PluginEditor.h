@@ -9,7 +9,8 @@ class PluginProcessor;
 class PluginEditor final : public juce::AudioProcessorEditor
 {
 public:
-    explicit PluginEditor(PluginProcessor&);
+    enum class Theme { saved, classic, minimalistic };
+    explicit PluginEditor(PluginProcessor&, Theme = Theme::saved);
     ~PluginEditor() override;
     void resized() override;
 
