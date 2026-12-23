@@ -1,5 +1,7 @@
 #pragma once
 
+#include "Engine/AudioEngine.h"
+
 #include <juce_audio_processors/juce_audio_processors.h>
 
 class PluginProcessor final : public juce::AudioProcessor
@@ -13,8 +15,9 @@ public:
     bool isMidiEffect() const override { return false; }
     double getTailLengthSeconds() const override { return 0.0; }
 
-    void prepareToPlay(double, int) override {}
-    void releaseResources() override {}
+    void prepareToPlay(double, int) override;
+    void releaseResources() override { engine.stop(); }
+    void reset() override { engine.reset(); }
     bool isBusesLayoutSupported(const BusesLayout&) const override;
     using AudioProcessor::processBlock;
     void processBlock(juce::AudioBuffer<float>&, juce::MidiBuffer&) override;
@@ -28,6 +31,9 @@ public:
     const juce::String getProgramName(int) override { return {}; }
     void changeProgramName(int, const juce::String&) override {}
 
-    void getStateInformation(juce::MemoryBlock& data) override { data.reset(); }
-    void setStateInformation(const void*, int) override {}
+    void getStateInformation(juce::MemoryBlock& data) override;
+    void setStateInformation(const void*, int) override;
+
+    juce::AudioProcessorValueTreeState parameters;
+    AudioEngine engine;
 };

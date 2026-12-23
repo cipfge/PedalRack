@@ -1,0 +1,176 @@
+#include "SignalChain.h"
+
+size_t SignalChain::find(Id id) const
+{
+    const auto& order = orders[latest];
+    for (size_t i = 0; i < order.count; ++i)
+        if (storage[order.slots[i]]->getInstanceId() == id)
+            return i;
+    return capacity;
+}
+
+bool SignalChain::reclaim()
+{
+    if (acknowledged.load(std::memory_order_acquire) != latest)
+        return false;
+
+    std::array<bool, 2 * capacity> used {};
+    const auto& order = orders[latest];
+    for (size_t i = 0; i < order.count; ++i)
+        used[order.slots[i]] = true;
+    for (size_t i = 0; i < storage.size(); ++i)
+        if (!used[i])
+            storage[i].reset();
+    return true;
+}
+
+bool SignalChain::collectRetired()
+{
+    std::scoped_lock lock(control);
+    return reclaim();
+}
+
+void SignalChain::publish(const Order& order)
+{
+    latest = !latest;
+    orders[latest] = order;
+    published.store(latest, std::memory_order_release);
+    if (!running)
+    {
+        beginBuffer();
+        reclaim();
+    }
+}
+
+SignalChain::Result SignalChain::append(std::unique_ptr<ProcessingBlock>& block, Id& added)
+{
+    auto order = orders[latest];
+    if (!block)
+        return Result::invalid;
+    if (order.count == capacity)
+        return Result::full;
+
+    if (running)
+        block->prepare(spec);
+    added = block->getInstanceId();
+    size_t slot = 0;
+    while (storage[slot])
+        ++slot;
+    storage[slot] = std::move(block);
+    order.slots[order.count++] = slot;
+    publish(order);
+    return Result::ok;
+}
+
+SignalChain::Result SignalChain::add(std::unique_ptr<ProcessingBlock>&& block, Id& added)
+{
+    std::scoped_lock lock(control);
+    return reclaim() ? append(block, added) : Result::busy;
+}
+
+SignalChain::Result SignalChain::duplicate(Id source, Id& added)
+{
+    std::scoped_lock lock(control);
+    if (!reclaim())
+        return Result::busy;
+    const auto index = find(source);
+    if (index == capacity)
+        return Result::invalid;
+    if (orders[latest].count == capacity)
+        return Result::full;
+    const auto& original = storage[orders[latest].slots[index]];
+    auto copy = original->duplicate();
+    if (copy)
+        copy->setBypassed(original->isBypassed());
+    return append(copy, added);
+}
+
+SignalChain::Result SignalChain::remove(Id id)
+{
+    std::scoped_lock lock(control);
+    if (!reclaim())
+        return Result::busy;
+    auto order = orders[latest];
+    const auto index = find(id);
+    if (index == capacity)
+        return Result::invalid;
+    for (auto i = index + 1; i < order.count; ++i)
+        order.slots[i - 1] = order.slots[i];
+    --order.count;
+    publish(order);
+    return Result::ok;
+}
+
+SignalChain::Result SignalChain::move(Id id, size_t position)
+{
+    std::scoped_lock lock(control);
+    if (!reclaim())
+        return Result::busy;
+    auto order = orders[latest];
+    auto index = find(id);
+    if (index == capacity || position >= order.count)
+        return Result::invalid;
+    while (index != position)
+    {
+        const auto next = index < position ? index + 1 : index - 1;
+        std::swap(order.slots[index], order.slots[next]);
+        index = next;
+    }
+    publish(order);
+    return Result::ok;
+}
+
+bool SignalChain::setBypassed(Id id, bool bypassed)
+{
+    std::scoped_lock lock(control);
+    const auto index = find(id);
+    if (index == capacity)
+        return false;
+    storage[orders[latest].slots[index]]->setBypassed(bypassed);
+    return true;
+}
+
+void SignalChain::prepare(const ProcessingBlock::Spec& newSpec)
+{
+    std::scoped_lock lock(control);
+    beginBuffer();
+    reclaim();
+    spec = newSpec;
+    for (auto& block : storage)
+        if (block)
+            block->prepare(spec);
+    running = true;
+}
+
+void SignalChain::stop()
+{
+    std::scoped_lock lock(control);
+    running = false;
+    beginBuffer();
+    reclaim();
+}
+
+void SignalChain::beginBuffer() noexcept
+{
+    active = published.load(std::memory_order_acquire);
+    // No further reads from the old order or its removed slots.
+    acknowledged.store(active, std::memory_order_release);
+}
+
+void SignalChain::process(ProcessingBlock::Audio audio) noexcept
+{
+    const auto& order = orders[active];
+    for (size_t i = 0; i < order.count; ++i)
+    {
+        auto& block = *storage[order.slots[i]];
+        if (!block.isBypassed())
+            block.process(audio);
+    }
+}
+
+void SignalChain::reset() noexcept
+{
+    const auto& order = orders[active];
+    for (size_t i = 0; i < order.count; ++i)
+        storage[order.slots[i]]->reset();
+}

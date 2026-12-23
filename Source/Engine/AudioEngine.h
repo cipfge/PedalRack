@@ -1,0 +1,27 @@
+#pragma once
+
+#include "SignalChain.h"
+#include "../DSP/InputBlock.h"
+#include "../DSP/OutputBlock.h"
+
+class AudioEngine
+{
+public:
+    AudioEngine(InputBlock::Parameters params, const std::atomic<float>& outputGain)
+        : input(params), output(outputGain) {}
+
+    void prepare(ProcessingBlock::Spec);
+    void stop();
+    void reset() noexcept;
+    void process(juce::AudioBuffer<float>&) noexcept;
+
+    SignalChain& chain() noexcept { return blocks; }
+    float inputPeak(size_t channel) const noexcept { return input.level.peak(channel); }
+    float outputPeak(size_t channel) const noexcept { return output.level.peak(channel); }
+
+private:
+    InputBlock input;
+    SignalChain blocks;
+    OutputBlock output;
+    size_t maxSize = 1;
+};

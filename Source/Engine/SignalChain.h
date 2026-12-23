@@ -1,0 +1,50 @@
+#pragma once
+
+#include "ProcessingBlock.h"
+#include <mutex>
+
+class SignalChain
+{
+public:
+    using Id = ProcessingBlock::Id;
+    static constexpr size_t capacity = 16;
+    enum class Result { ok, busy, full, invalid };
+
+    // Control operations. A failed add leaves ownership with the caller.
+    Result add(std::unique_ptr<ProcessingBlock>&&, Id& added);
+    Result duplicate(Id source, Id& added);
+    Result remove(Id);
+    Result move(Id, size_t position);
+    bool setBypassed(Id, bool);
+    bool collectRetired();
+
+    // Lifecycle operations require suspended audio.
+    void prepare(const ProcessingBlock::Spec&);
+    void stop();
+
+    // Single audio consumer.
+    void beginBuffer() noexcept;
+    void process(ProcessingBlock::Audio) noexcept;
+    void reset() noexcept;
+
+private:
+    struct Order
+    {
+        std::array<size_t, capacity> slots {};
+        size_t count = 0;
+    };
+
+    size_t find(Id) const;
+    Result append(std::unique_ptr<ProcessingBlock>&, Id&);
+    void publish(const Order&);
+    bool reclaim();
+
+    std::mutex control;
+    std::array<std::unique_ptr<ProcessingBlock>, 2 * capacity> storage;
+    std::array<Order, 2> orders {};
+    bool latest = false;
+    bool running = false;
+    ProcessingBlock::Spec spec {};
+    std::atomic<bool> published { false }, acknowledged { false };
+    bool active = false;
+};

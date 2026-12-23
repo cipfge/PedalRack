@@ -18,6 +18,16 @@ target_sources(PedalRack PRIVATE
     Source/PluginProcessor.cpp
     Source/PluginEditor.h
     Source/PluginEditor.cpp
+    Source/Engine/AudioEngine.cpp
+    Source/Engine/AudioEngine.h
+    Source/Engine/ProcessingBlock.h
+    Source/Engine/SignalChain.cpp
+    Source/Engine/SignalChain.h
+    Source/DSP/Level.h
+    Source/DSP/InputBlock.cpp
+    Source/DSP/InputBlock.h
+    Source/DSP/OutputBlock.cpp
+    Source/DSP/OutputBlock.h
 )
 
 target_compile_features(PedalRack PUBLIC cxx_std_20)
@@ -29,7 +39,17 @@ target_compile_definitions(PedalRack PUBLIC
 )
 
 target_link_libraries(PedalRack
-    PRIVATE juce::juce_audio_utils
+    PRIVATE juce::juce_audio_utils juce::juce_dsp
     PUBLIC juce::juce_recommended_config_flags
            juce::juce_recommended_warning_flags
 )
+
+
+include(CTest)
+if(BUILD_TESTING)
+    add_executable(PedalRackTests Tests/AudioEngineTests.cpp)
+    target_link_libraries(PedalRackTests PRIVATE PedalRack)
+    target_include_directories(PedalRackTests PRIVATE Source External/JUCE/modules)
+    target_compile_definitions(PedalRackTests PRIVATE JUCE_GLOBAL_MODULE_SETTINGS_INCLUDED=1)
+    add_test(NAME AudioEngine COMMAND PedalRackTests)
+endif()

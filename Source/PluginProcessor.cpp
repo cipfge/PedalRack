@@ -1,10 +1,39 @@
 #include "PluginProcessor.h"
 #include "PluginEditor.h"
 
+static juce::AudioProcessorValueTreeState::ParameterLayout makeLayout()
+{
+    juce::AudioProcessorValueTreeState::ParameterLayout layout;
+    const auto add = [&](const char* id, const char* name, float low, float high,
+                         float initial, const char* unit, float skew = 1.0f)
+    {
+        layout.add(std::make_unique<juce::AudioParameterFloat>(
+            juce::ParameterID { id, 1 }, name, juce::NormalisableRange<float>(low, high, 0.01f, skew),
+            initial, juce::AudioParameterFloatAttributes().withLabel(unit)));
+    };
+    add("inputGain", "Input Gain", -24, 24, 0, "dB");
+    layout.add(std::make_unique<juce::AudioParameterBool>(
+        juce::ParameterID { "gateEnabled", 1 }, "Gate Enabled", false));
+    add("gateThreshold", "Gate Threshold", -90, 0, -60, "dB");
+    add("gateAttack", "Gate Attack", 0.1f, 100, 2, "ms", 0.4f);
+    add("gateRelease", "Gate Release", 5, 1000, 150, "ms", 0.5f);
+    add("gateHysteresis", "Gate Hysteresis", 0, 24, 6, "dB");
+    add("outputGain", "Output Gain", -60, 12, 0, "dB");
+    return layout;
+}
+
 PluginProcessor::PluginProcessor()
     : AudioProcessor(BusesProperties()
                          .withInput("Input", juce::AudioChannelSet::stereo(), true)
-                         .withOutput("Output", juce::AudioChannelSet::stereo(), true))
+                         .withOutput("Output", juce::AudioChannelSet::stereo(), true)),
+      parameters(*this, nullptr, "PedalRack", makeLayout()),
+      engine({ *parameters.getRawParameterValue("inputGain"),
+               *parameters.getRawParameterValue("gateEnabled"),
+               *parameters.getRawParameterValue("gateThreshold"),
+               *parameters.getRawParameterValue("gateAttack"),
+               *parameters.getRawParameterValue("gateRelease"),
+               *parameters.getRawParameterValue("gateHysteresis") },
+             *parameters.getRawParameterValue("outputGain"))
 {
 }
 
@@ -15,9 +44,30 @@ bool PluginProcessor::isBusesLayoutSupported(const BusesLayout& layouts) const
         && (input == juce::AudioChannelSet::mono() || input == juce::AudioChannelSet::stereo());
 }
 
-void PluginProcessor::processBlock(juce::AudioBuffer<float>&, juce::MidiBuffer&)
+void PluginProcessor::prepareToPlay(double rate, int size)
 {
-    // JUCE processes in place. Matching bus layouts already contain the desired output.
+    engine.prepare({ rate, static_cast<juce::uint32>(std::max(1, size)),
+                     static_cast<juce::uint32>(getTotalNumInputChannels()) });
+}
+
+void PluginProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBuffer&)
+{
+    engine.process(buffer);
+}
+
+void PluginProcessor::getStateInformation(juce::MemoryBlock& data)
+{
+    auto state = parameters.copyState();
+    state.setProperty("version", 1, nullptr);
+    if (auto xml = state.createXml())
+        copyXmlToBinary(*xml, data);
+}
+
+void PluginProcessor::setStateInformation(const void* data, int size)
+{
+    if (auto xml = getXmlFromBinary(data, size))
+        if (xml->hasTagName("PedalRack") && xml->getIntAttribute("version") == 1)
+            parameters.replaceState(juce::ValueTree::fromXml(*xml));
 }
 
 juce::AudioProcessorEditor* PluginProcessor::createEditor()

@@ -1,0 +1,304 @@
+#include "PluginProcessor.h"
+#include <thread>
+#include <iostream>
+
+namespace
+{
+using Id = ProcessingBlock::Id;
+using Result = SignalChain::Result;
+using Buffer = juce::AudioBuffer<float>;
+
+void fill(Buffer& buffer, float value)
+{
+    for (int ch = 0; ch < buffer.getNumChannels(); ++ch)
+        std::fill_n(buffer.getWritePointer(ch), buffer.getNumSamples(), value);
+}
+
+struct Fixture
+{
+    std::atomic<float> input { 0 }, enabled { 0 }, threshold { -20 }, attack { 2 },
+                       release { 5 }, hysteresis { 6 }, output { 0 };
+    AudioEngine engine { { input, enabled, threshold, attack, release, hysteresis }, output };
+};
+
+struct Audit
+{
+    const std::thread::id owner = std::this_thread::get_id();
+    std::atomic<int> destroyed { 0 }, wrongThread { 0 };
+};
+
+class TestBlock final : public ProcessingBlock
+{
+public:
+    TestBlock(float factor, float bias, bool counting = false, Audit* audit = nullptr)
+        : scale(factor), offset(bias), countCalls(counting), tracker(audit) {}
+
+    ~TestBlock() override
+    {
+        if (tracker)
+        {
+            if (tracker->owner != std::this_thread::get_id())
+                ++tracker->wrongThread;
+            ++tracker->destroyed;
+        }
+    }
+
+    std::string_view getTypeId() const noexcept override { return "test"; }
+    std::string_view getDisplayName() const noexcept override { return "Test"; }
+    void prepare(const Spec& spec) override { limit = spec.maximumBlockSize; reset(); }
+    void reset() noexcept override { history = 0; }
+
+    std::unique_ptr<ProcessingBlock> duplicate() const override
+    {
+        return std::make_unique<TestBlock>(scale, offset, countCalls, tracker);
+    }
+
+    void process(Audio audio) noexcept override
+    {
+        if (countCalls)
+            history += 1;
+        audio.multiplyBy(audio.getNumSamples() <= limit ? scale : 0.0f);
+        audio.add(offset + history);
+    }
+
+private:
+    const float scale, offset;
+    const bool countCalls;
+    Audit* const tracker;
+    float history = 0;
+    size_t limit = 0;
+};
+
+class EngineTests final : public juce::UnitTest
+{
+public:
+    EngineTests() : UnitTest("PedalRack", "PedalRack") {}
+
+    void runTest() override
+    {
+        transparency();
+        dynamics();
+        editing();
+        concurrentEdits();
+        state();
+    }
+
+private:
+    void transparency()
+    {
+        beginTest("Unity, channel counts, variable buffers, repeated prepare and reset");
+        Fixture f;
+        for (auto rate : { 44100.0, 48000.0, 88200.0, 96000.0 })
+            for (auto channels : { 2, 1 })
+            {
+                f.engine.prepare({ rate, 128, static_cast<juce::uint32>(channels) });
+                f.engine.reset();
+                f.engine.reset();
+                for (int size : { 0, 1, 16, 32, 63, 64, 127, 128, 256, 511, 512, 1024, 2048 })
+                {
+                    Buffer b(channels, size);
+                    for (int c = 0; c < channels; ++c)
+                        for (int i = 0; i < size; ++i)
+                            b.setSample(c, i, static_cast<float>((i % 31) - 15) / (16.0f + c));
+                    const Buffer original(b);
+                    f.engine.process(b);
+                    for (int c = 0; c < channels && size > 0; ++c)
+                        expect(std::equal(b.getReadPointer(c), b.getReadPointer(c) + size,
+                                          original.getReadPointer(c)));
+                    if (channels == 1)
+                        expect(f.engine.outputPeak(1) == 0);
+                }
+            }
+    }
+
+    void dynamics()
+    {
+        beginTest("Gain accuracy, no limiter, peak measurements and ramps");
+        Fixture f;
+        Buffer b(2, 1200);
+        for (float db : { -24.0f, 6.0f, 24.0f })
+        {
+            f.input = db;
+            f.output = 0;
+            f.engine.prepare({ 48000, 64, 2 });
+            fill(b, 1);
+            b.setSample(1, 0, -2);
+            f.engine.process(b);
+            const float gain = std::pow(10.0f, db / 20);
+            expectWithinAbsoluteError(f.engine.inputPeak(0), gain, 0.00001f);
+            expectWithinAbsoluteError(f.engine.outputPeak(1), 2 * gain, 0.00001f);
+        }
+        f.input = 0;
+        f.engine.reset();
+        for (float db : { -60.0f, -3.0f, 12.0f })
+        {
+            f.output = db;
+            fill(b, 1);
+            f.engine.process(b);
+            expectWithinAbsoluteError(b.getSample(0, 1199), std::pow(10.0f, db / 20), 0.00001f);
+            expect(b.getSample(0, 0) != b.getSample(0, 500));
+            expect(b.getSample(0, 960) == b.getSample(0, 1199));
+        }
+        f.output = 0;
+        f.engine.reset();
+        f.input = -12;
+        fill(b, 1);
+        f.engine.process(b);
+        expect(b.getSample(0, 0) > 0.99f && b.getSample(0, 500) < 0.7f);
+
+        beginTest("Gate attack, linked detection, hysteresis, release and disable");
+        f.input = 0;
+        f.enabled = 1;
+        f.engine.reset();
+        fill(b, 0.075f);
+        f.engine.process(b);
+        expect(b.getMagnitude(0, 1200) == 0);
+        fill(b, 0.01f);
+        std::fill_n(b.getWritePointer(1), 1200, 0.2f);
+        f.engine.process(b);
+        expect(b.getSample(0, 0) > 0 && b.getSample(0, 0) < 0.001f);
+        expectWithinAbsoluteError(b.getSample(1, 48), b.getSample(0, 48) * 20, 0.00001f);
+        expect(b.getSample(0, 100) == 0.01f);
+        fill(b, 0.075f);
+        f.engine.process(b);
+        expect(b.getSample(0, 1199) == 0.075f);
+        fill(b, 0.01f);
+        f.engine.process(b);
+        expect(b.getSample(0, 300) > 0 && b.getSample(0, 300) < 0.01f);
+        expect(b.getSample(0, 1199) == 0);
+        f.enabled = 0;
+        fill(b, 0.01f);
+        f.engine.process(b);
+        expect(b.getSample(0, 0) < 0.001f && b.getSample(0, 1199) == 0.01f);
+    }
+
+    void editing()
+    {
+        beginTest("Publication, order, bypass, removal, independent duplicate histories");
+        Fixture f;
+        auto& chain = f.engine.chain();
+        Id a {}, b {}, c {};
+        expect(chain.add(std::make_unique<TestBlock>(2.0f, 0.0f), a) == Result::ok);
+        f.engine.prepare({ 48000, 32, 1 });
+        Buffer audio(1, 32);
+        const auto run = [&]
+        {
+            fill(audio, 1);
+            f.engine.process(audio);
+            return audio.getSample(0, 0);
+        };
+        expect(chain.add(std::make_unique<TestBlock>(1.0f, 1.0f), b) == Result::ok);
+        expect(chain.move(b, 0) == Result::busy);
+        expect(run() == 3);
+        expect(chain.move(b, 0) == Result::ok);
+        expect(run() == 4);
+        expect(chain.setBypassed(a, true) && run() == 2);
+        expect(chain.remove(a) == Result::ok && run() == 2);
+        expect(chain.remove(b) == Result::ok && run() == 1);
+        expect(chain.add(std::make_unique<TestBlock>(1.0f, 2.0f, true), a) == Result::ok);
+        expect(run() == 4);
+        expect(chain.duplicate(a, b) == Result::ok && a != b);
+        expect(run() == 8);
+        expect(chain.setBypassed(a, true) && run() == 5);
+        expect(chain.move(b, 0) == Result::ok && run() == 6);
+        expect(chain.remove(a) == Result::ok);
+        f.engine.stop();
+        for (size_t i = 1; i < SignalChain::capacity; ++i)
+            expect(chain.duplicate(b, c) == Result::ok);
+        expect(chain.duplicate(b, c) == Result::full);
+        f.engine.prepare({ 96000, 32, 1 });
+        expect(run() == 49);
+        f.engine.reset();
+        expect(run() == 49);
+    }
+
+    void concurrentEdits()
+    {
+        beginTest("Concurrent edits, bounded chunks and control-thread retirement");
+        Audit audit;
+        Fixture f;
+        auto& chain = f.engine.chain();
+        f.engine.prepare({ 44100, 16, 1 });
+        Buffer audio(1, 65);
+        std::atomic<bool> failed { false };
+        std::jthread consumer([&](std::stop_token token)
+        {
+            while (!token.stop_requested())
+            {
+                fill(audio, 1);
+                f.engine.process(audio);
+                const float first = audio.getSample(0, 0);
+                if ((first != 1 && first != 2) || audio.getSample(0, 64) != first)
+                    failed = true;
+            }
+        });
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+        const auto wait = [&]
+        {
+            while (!chain.collectRetired())
+            {
+                if (std::chrono::steady_clock::now() > deadline)
+                    return false;
+                std::this_thread::yield();
+            }
+            return true;
+        };
+        for (int i = 0; i < 1000; ++i)
+        {
+            Id id {};
+            if (chain.add(std::make_unique<TestBlock>(2.0f, 0.0f, false, &audit), id) != Result::ok
+                || !wait() || chain.remove(id) != Result::ok || !wait())
+            {
+                failed = true;
+                break;
+            }
+        }
+        consumer.request_stop();
+        consumer.join();
+        expect(!failed && audit.destroyed == 1000 && audit.wrongThread == 0);
+    }
+
+    void state()
+    {
+        beginTest("Host state round trip");
+        PluginProcessor source, restored;
+        expect(source.getParameters().size() == 7);
+        source.prepareToPlay(48000, 64);
+        Buffer audio(2, 128);
+        juce::MidiBuffer midi;
+        fill(audio, 0.125f);
+        source.processBlock(audio, midi);
+        expect(audio.getSample(0, 0) == 0.125f && audio.getSample(1, 127) == 0.125f);
+        for (auto* p : source.getParameters())
+            p->setValueNotifyingHost(p->isBoolean() ? 1.0f : 0.75f);
+        juce::MemoryBlock data;
+        source.getStateInformation(data);
+        restored.setStateInformation(data.getData(), static_cast<int>(data.getSize()));
+        for (int i = 0; i < 7; ++i)
+            expectWithinAbsoluteError(source.getParameters()[i]->getValue(),
+                                      restored.getParameters()[i]->getValue(), 0.0001f);
+        auto* gate = source.parameters.getParameter("gateEnabled");
+        gate->setValueNotifyingHost(0.0f);
+        source.getStateInformation(data);
+        restored.setStateInformation(data.getData(), static_cast<int>(data.getSize()));
+        expect(restored.parameters.getParameter("gateEnabled")->getValue() == 0.0f);
+        source.releaseResources();
+    }
+};
+}
+
+int main()
+{
+    juce::ScopedJuceInitialiser_GUI juce;
+    EngineTests tests;
+    struct Runner final : juce::UnitTestRunner
+    {
+        void logMessage(const juce::String& message) override { std::cout << message << std::endl; }
+    } runner;
+    runner.setAssertOnFailure(false);
+    runner.runTestsInCategory("PedalRack");
+    int failures = 0;
+    for (int i = 0; i < runner.getNumResults(); ++i)
+        failures += runner.getResult(i)->failures;
+    return failures == 0 && runner.getNumResults() > 0 ? 0 : 1;
+}
