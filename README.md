@@ -2,6 +2,8 @@
 
 PedalRack is a guitar effects rack for Windows. Run it as a standalone app with ASIO support or load it as a VST3 effect in your DAW.
 
+![Screenshot](Docs/Screenshot.png)
+
 You can combine Neural Amp Modeler (NAM) captures, cabinet impulse responses and pedals in any order. The built-in effects include a noise gate, compressor, overdrive, distortion, fuzz, seven-band graphic EQ, chorus, phaser, flanger, analog delay and reverb.
 
 ## Getting started
