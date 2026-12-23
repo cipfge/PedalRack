@@ -51,6 +51,7 @@ void PluginEditor::resized()
 {
     auto area = getLocalBounds().reduced(18, 12);
     area.removeFromTop(42);
+    diagnostics.setBounds(area.removeFromBottom(24));
     orderLabel.setBounds(area.removeFromTop(25));
     auto rowIR = area.removeFromTop(34);
     addNam.setBounds(rowIR.removeFromLeft(80).reduced(2));
@@ -86,6 +87,7 @@ void PluginEditor::setupChain()
     addAndMakeVisible(instances);
     addAndMakeVisible(orderLabel);
     addAndMakeVisible(info);
+    addAndMakeVisible(diagnostics);
     for (auto* button : { &addNam, &addIR, &remove, &copy, &up, &down, &load })
         addAndMakeVisible(button);
     for (auto* button : { &bypass, &normalise, &lite })
@@ -162,6 +164,14 @@ void PluginEditor::setupChain()
 void PluginEditor::refresh()
 {
     rows = rack.items();
+    const auto hz = owner.hostRate();
+    const auto latency = owner.getLatencySamples();
+    juce::String stats = juce::String(hz, 0) + " Hz   |   " + juce::String(owner.lastBufferSize())
+        + " frames   |   DSP " + juce::String(owner.processingLoad(), 1) + "%   |   "
+        + juce::String(latency) + " samples (" + juce::String(1000.0 * latency / std::max(1.0, hz), 2) + " ms)";
+    if (owner.engine.isRestoring())
+        stats = "Muted during recall - wait, relink or bypass missing files";
+    diagnostics.setText(stats, juce::dontSendNotification);
     const auto count = static_cast<int>(rows.size());
     const bool space = rows.size() < SignalChain::capacity;
     juce::String path = "Input";
@@ -173,7 +183,7 @@ void PluginEditor::refresh()
         if (row.key == selected)
             index = i;
         const juce::String kind = row.ir ? "IR" : "NAM";
-        path += " > " + kind + (row.bypass ? " (off)" : "");
+        path += " > " + kind + (row.a2 ? (row.lite ? " Lite" : " Full") : "") + (row.bypass ? " (off)" : "");
         names.add(juce::String(i + 1) + ". " + kind + "   " + row.file.getFileName());
     }
     if (names != displayed)

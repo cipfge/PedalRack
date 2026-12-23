@@ -6,7 +6,7 @@
 class NamBlock final : public ProcessingBlock
 {
 public:
-    enum class Status { waiting, ready, rateMismatch, failed };
+    enum class Status { waiting, ready, converting, failed };
     using Indicator = std::atomic<Status>;
     static_assert(Indicator::is_always_lock_free);
 
@@ -19,8 +19,9 @@ public:
     std::unique_ptr<ProcessingBlock> duplicate() const override;
     void prepare(const Spec&) override;
     void process(Audio) noexcept override;
-    // Core Reset allocates. Recreate histories only at prepare, never on a realtime reset.
-    void reset() noexcept override {}
+    void reset() noexcept override;
+    bool handlesBypass() const noexcept override { return true; }
+    int latencySamples() const noexcept override;
     double expectedRate() const noexcept;
     std::shared_ptr<const Indicator> status() const { return indicator; }
 

@@ -4,10 +4,14 @@
 
 #include <juce_audio_processors/juce_audio_processors.h>
 
-class PluginProcessor final : public juce::AudioProcessor
+class PluginProcessor final : public juce::AudioProcessor, private juce::Timer
 {
 public:
     PluginProcessor();
+    ~PluginProcessor() override { stopTimer(); }
+    double processingLoad() const noexcept { return loadPercent.load(); }
+    int lastBufferSize() const noexcept { return lastFrames.load(); }
+    double hostRate() const noexcept { return rateHz.load(); }
 
     const juce::String getName() const override { return JucePlugin_Name; }
     bool acceptsMidi() const override { return false; }
@@ -38,4 +42,10 @@ public:
     AudioEngine engine;
 
     Rack rack { engine };
+
+private:
+    void timerCallback() override;
+    std::atomic<double> loadPercent { 0 }, rateHz { 0 };
+    std::atomic<int> lastFrames { 0 };
+    double ticksToPercent = 0;
 };

@@ -35,6 +35,15 @@ PluginProcessor::PluginProcessor()
                *parameters.getRawParameterValue("gateHysteresis") },
              *parameters.getRawParameterValue("outputGain"))
 {
+    startTimerHz(30);
+}
+
+void PluginProcessor::timerCallback()
+{
+    // Hosts must be notified off the audio thread, even with no editor open.
+    const auto samples = engine.activeLatency();
+    if (samples != getLatencySamples())
+        setLatencySamples(samples);
 }
 
 bool PluginProcessor::isBusesLayoutSupported(const BusesLayout& layouts) const
@@ -46,6 +55,10 @@ bool PluginProcessor::isBusesLayoutSupported(const BusesLayout& layouts) const
 
 void PluginProcessor::prepareToPlay(double rate, int size)
 {
+    rateHz.store(rate);
+    ticksToPercent = 100.0 * rate / static_cast<double>(juce::Time::getHighResolutionTicksPerSecond());
+    loadPercent.store(0);
+    lastFrames.store(size);
     rack.prepare({ rate, static_cast<juce::uint32>(std::max(1, size)),
                      static_cast<juce::uint32>(getTotalNumInputChannels()) });
     setLatencySamples(engine.latencySamples());
@@ -53,7 +66,18 @@ void PluginProcessor::prepareToPlay(double rate, int size)
 
 void PluginProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBuffer&)
 {
+    const auto start = juce::Time::getHighResolutionTicks();
     engine.process(buffer);
+    const auto frames = buffer.getNumSamples();
+    if (frames > 0)
+    {
+        const double elapsed = static_cast<double>(juce::Time::getHighResolutionTicks() - start);
+        const double load = elapsed * ticksToPercent / frames;
+        const double weight = std::min(1.0, frames / (0.25 * rateHz.load()));
+        const auto previous = loadPercent.load();
+        loadPercent.store(previous + weight * (load - previous));
+        lastFrames.store(frames);
+    }
 }
 
 void PluginProcessor::getStateInformation(juce::MemoryBlock& data)

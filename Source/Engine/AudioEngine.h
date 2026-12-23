@@ -15,6 +15,9 @@ public:
     void reset() noexcept;
     void process(juce::AudioBuffer<float>&) noexcept;
 
+    void holdRestore(bool hold) noexcept { restoring.store(hold); }
+    bool isRestoring() const noexcept { return restoring.load(); }
+    int activeLatency() const noexcept { return blocks.activeLatency(); }
     int latencySamples() { return blocks.latencySamples(); }
     double tailSeconds() const noexcept { return blocks.tailSeconds(); }
     SignalChain& chain() noexcept { return blocks; }
@@ -25,5 +28,8 @@ private:
     InputBlock input;
     SignalChain blocks;
     OutputBlock output;
+    std::atomic<bool> restoring { false };
+    juce::SmoothedValue<float> resume;
+    int warmup = 0, warmupLength = 0;
     size_t maxSize = 1;
 };

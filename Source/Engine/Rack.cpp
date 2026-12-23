@@ -179,8 +179,8 @@ std::vector<Rack::Item> Rack::items() const
         }
         else if (item.status.isEmpty() && slot.indicator)
         {
-            if (slot.indicator->load() == NamBlock::Status::rateMismatch)
-                item.status = "Dry - requires " + juce::String(slot.rate, 0) + " Hz";
+            if (slot.indicator->load() == NamBlock::Status::converting)
+                item.status = "Resampling to " + juce::String(slot.rate, 0) + " Hz";
             if (slot.indicator->load() == NamBlock::Status::failed)
                 item.status = "Dry - processing failed";
         }
@@ -199,8 +199,23 @@ void Rack::work(std::stop_token stop)
             std::unique_lock lock(mutex);
             if (dirty)
                 publish();
-            else
-                engine.chain().collectRetired();
+            else if (engine.chain().collectRetired() && running && engine.isRestoring())
+            {
+                const auto ready = [](const Slot& slot)
+                {
+                    if (slot.item.bypass)
+                        return true;
+                    if (slot.item.ir)
+                    {
+                        const auto state = slot.item.ir->snapshot();
+                        return !state.loading && state.error.isEmpty();
+                    }
+                    return !slot.item.loading && slot.item.status.isEmpty()
+                        && (!slot.indicator || slot.indicator->load() != NamBlock::Status::failed);
+                };
+                if (std::all_of(slots.begin(), slots.end(), ready))
+                    engine.holdRestore(false);
+            }
             if (running)
                 for (auto& slot : slots)
                     if (!slot.item.ir && slot.item.loading)
@@ -226,6 +241,7 @@ void Rack::loadNext(std::unique_lock<std::mutex>& lock, Slot& source)
     {
         model = std::make_unique<NamBlock>(
             std::filesystem::path(item.file.getFullPathName().toWideCharPointer()), item.lite);
+        model->setBypassed(item.bypass);
         model->prepare(config);
         if (model->status()->load() == NamBlock::Status::failed)
             error = "Cannot prepare model";
@@ -256,7 +272,8 @@ void Rack::loadNext(std::unique_lock<std::mutex>& lock, Slot& source)
     slot->activeFile = item.file;
     slot->indicator = model->status();
     slot->rate = model->expectedRate();
-    slot->entry = { model->getInstanceId(), std::move(model) };
+    // Keep the published ID until the chain can crossfade its replacement.
+    slot->entry.incoming = std::move(model);
     dirty = true;
     publish();
 }
@@ -345,6 +362,10 @@ bool Rack::restore(const juce::ValueTree& tree)
     }
     std::scoped_lock lock(mutex);
     ++lifecycle;
+    engine.holdRestore(std::any_of(next.begin(), next.end(), [](const Slot& slot)
+    {
+        return !slot.item.bypass && slot.item.file != juce::File();
+    }));
     slots = std::move(next);
     for (auto& slot : slots)
         if (!slot.item.ir)

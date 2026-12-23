@@ -30,8 +30,10 @@ bool SignalChain::collectRetired()
     return reclaim();
 }
 
-void SignalChain::publish(const Order& order)
+void SignalChain::publish(Order order, bool replacements)
 {
+    if (!replacements)
+        order.outgoing.fill(0);
     latest = !latest;
     orders[latest] = order;
     published.store(latest, std::memory_order_release);
@@ -162,13 +164,17 @@ int SignalChain::latencySamples()
 void SignalChain::prepare(const ProcessingBlock::Spec& newSpec)
 {
     std::scoped_lock lock(control);
+    running = false;
     beginBuffer();
     reclaim();
     spec = newSpec;
+    scratch.setSize(static_cast<int>(spec.numChannels), static_cast<int>(spec.maximumBlockSize));
+    fadeLength = std::max(1, juce::roundToInt(spec.sampleRate * 0.015));
     for (auto& block : storage)
         if (block)
             block->prepare(spec);
     running = true;
+    beginBuffer();
 }
 
 void SignalChain::stop()
@@ -181,13 +187,25 @@ void SignalChain::stop()
 
 void SignalChain::beginBuffer() noexcept
 {
-    active = published.load(std::memory_order_acquire);
-    // No further reads from the old order or its removed slots.
-    acknowledged.store(active, std::memory_order_release);
-    const auto& order = orders[active];
+    const auto next = published.load(std::memory_order_acquire);
+    const auto& order = orders[next];
+    if (!running)
+        fadeLeft = 0;
+    else if (active != next && std::any_of(order.outgoing.begin(), order.outgoing.end(),
+                                           [](size_t slot) { return slot != 0; }))
+        fadeLeft = fadeLength;
+    active = next;
+    if (fadeLeft == 0)
+        acknowledged.store(active, std::memory_order_release);
     double duration = 0;
+    int total = 0;
     for (size_t i = 0; i < order.count; ++i)
-        duration += storage[order.slots[i]]->tailSeconds();
+    {
+        const auto& block = storage[order.slots[i]];
+        duration += block->tailSeconds();
+        total += block->latencySamples();
+    }
+    latency.store(total);
     tail.store(duration);
 }
 
@@ -197,8 +215,34 @@ void SignalChain::process(ProcessingBlock::Audio audio) noexcept
     for (size_t i = 0; i < order.count; ++i)
     {
         auto& block = *storage[order.slots[i]];
-        if (!block.isBypassed() || block.handlesBypass())
+        const auto oldIndex = order.outgoing[i];
+        if (fadeLeft > 0 && oldIndex != 0)
+        {
+            auto& previous = *storage[oldIndex - 1];
+            auto old = ProcessingBlock::Audio(scratch).getSubBlock(0, audio.getNumSamples());
+            old.copyFrom(audio);
+            previous.process(old);
             block.process(audio);
+            const bool aligned = previous.latencySamples() == block.latencySamples();
+            const auto length = std::min(audio.getNumSamples(), static_cast<size_t>(fadeLeft));
+            for (size_t n = 0; n < length; ++n)
+            {
+                const float t = 1.0f - static_cast<float>(fadeLeft - static_cast<int>(n)) / static_cast<float>(fadeLength);
+                // With unequal delays fade through silence to avoid comb filtering.
+                const float a = aligned ? 1 - t : std::max(0.0f, 1 - 2 * t);
+                const float b = aligned ? t : std::max(0.0f, 2 * t - 1);
+                for (size_t ch = 0; ch < audio.getNumChannels(); ++ch)
+                    audio.getChannelPointer(ch)[n] = a * old.getChannelPointer(ch)[n] + b * audio.getChannelPointer(ch)[n];
+            }
+        }
+        else if (!block.isBypassed() || block.handlesBypass())
+            block.process(audio);
+    }
+    if (fadeLeft > 0)
+    {
+        fadeLeft = std::max(0, fadeLeft - static_cast<int>(audio.getNumSamples()));
+        if (fadeLeft == 0)
+            acknowledged.store(active, std::memory_order_release);
     }
 }
 
@@ -226,6 +270,12 @@ bool SignalChain::publishRack(const std::vector<std::reference_wrapper<Entry>>& 
                 return false;
             next.slots[next.count] = orders[latest].slots[index];
         }
+        else if (entry.id != 0 && entry.incoming->getTypeId() == "nam")
+        {
+            const auto index = find(entry.id);
+            if (index < capacity)
+                next.outgoing[next.count] = orders[latest].slots[index] + 1;
+        }
         ++next.count;
     }
     size_t available = 0;
@@ -241,6 +291,6 @@ bool SignalChain::publishRack(const std::vector<std::reference_wrapper<Entry>>& 
             next.slots[i] = available++;
         }
     }
-    publish(next);
+    publish(next, true);
     return true;
 }

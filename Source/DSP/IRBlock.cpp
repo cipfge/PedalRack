@@ -1,5 +1,8 @@
 #include "IRBlock.h"
 
+// Bound the FFT work per short callback even when the host advertises a large maximum.
+static constexpr unsigned partitionLimit = 64;
+
 std::unique_ptr<ProcessingBlock> IRBlock::duplicate() const
 {
     auto copy = std::make_unique<IRBlock>();
@@ -44,7 +47,9 @@ float IRBlock::Cut::apply(int channel, float sample) noexcept
 
 void IRBlock::prepare(const Spec& spec)
 {
-    loader->prepare(spec);
+    auto convolutionSpec = spec;
+    convolutionSpec.maximumBlockSize = std::min(spec.maximumBlockSize, partitionLimit);
+    loader->prepare(convolutionSpec);
     current = loader->take();
     previous = -1;
     for (auto* buffer : { &currentBuffer, &previousBuffer })
@@ -88,7 +93,14 @@ void IRBlock::process(Audio audio) noexcept
     const auto render = [&](int slot, juce::AudioBuffer<float>& scratch)
     {
         auto output = Audio(scratch).getSubBlock(0, audio.getNumSamples());
-        loader->get(slot).process(juce::dsp::ProcessContextNonReplacing<float>(audio, output));
+        auto& convolution = loader->get(slot);
+        for (size_t offset = 0; offset < audio.getNumSamples(); offset += partitionLimit)
+        {
+            const auto length = std::min<size_t>(partitionLimit, audio.getNumSamples() - offset);
+            const auto inputSlice = audio.getSubBlock(offset, length);
+            auto outputSlice = output.getSubBlock(offset, length);
+            convolution.process(juce::dsp::ProcessContextNonReplacing<float>(inputSlice, outputSlice));
+        }
     };
     render(current, currentBuffer);
     if (previous >= 0)

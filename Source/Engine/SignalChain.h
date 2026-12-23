@@ -27,6 +27,7 @@ public:
     bool collectRetired();
     std::vector<Id> orderIds();
     int latencySamples();
+    int activeLatency() const noexcept { return latency.load(); }
     double tailSeconds() const noexcept { return tail.load(); }
 
     // Lifecycle operations require suspended audio.
@@ -43,11 +44,13 @@ private:
     {
         std::array<size_t, capacity> slots {};
         size_t count = 0;
+        // Outgoing slot plus one, only for this publication's NAM replacements.
+        std::array<size_t, capacity> outgoing {};
     };
 
     size_t find(Id) const;
     Result append(std::unique_ptr<ProcessingBlock>&, Id&, size_t position = capacity);
-    void publish(const Order&);
+    void publish(Order, bool replacements = false);
     bool reclaim();
 
     std::mutex control;
@@ -58,5 +61,8 @@ private:
     ProcessingBlock::Spec spec {};
     std::atomic<bool> published { false }, acknowledged { false };
     bool active = false;
+    int fadeLeft = 0, fadeLength = 1;
+    juce::AudioBuffer<float> scratch;
+    std::atomic<int> latency { 0 };
     std::atomic<double> tail { 0 };
 };

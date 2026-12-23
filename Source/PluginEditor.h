@@ -29,7 +29,7 @@ private:
                      up { "Up" }, down { "Down" }, load { "Load file" };
     juce::ToggleButton bypass { "Bypass" }, normalise { "Normalize" }, lite { "A2 Lite" };
     std::unique_ptr<juce::FileChooser> chooser;
-    juce::Label info, orderLabel;
+    juce::Label info, orderLabel, diagnostics;
     std::array<juce::Slider, 3> irSliders;
     std::array<juce::Label, 3> irLabels;
     using State = juce::AudioProcessorValueTreeState;

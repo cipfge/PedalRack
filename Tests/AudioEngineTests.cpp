@@ -297,6 +297,9 @@ private:
             expectWithinAbsoluteError(audio.getSample(1, i), reference.getSample(0, i), 0.00001f);
         rack.bypass(key, true);
         run();
+        expect(audio.getSample(0, 0) != audio.getSample(0, 128));
+        for (int i = 0; i < 4; ++i)
+            run();
         expect(audio.getSample(0, 128) == 0.125f);
         rack.bypass(key, false);
         expect(load("missing.nam").status.isNotEmpty());
@@ -304,11 +307,12 @@ private:
         expect(load("lstm.nam").status.isEmpty());
         processor.prepareToPlay(44100, 64);
         run();
-        expect(rack.items()[0].status.contains("48000") && audio.getSample(0, 128) == 0.125f);
+        expect(rack.items()[0].status.contains("48000") && processor.getLatencySamples() > 0 && audio.getSample(0, 128) != 0.125f);
         processor.prepareToPlay(48000, 64);
         const auto wave = load("wavenet.nam");
         expect(wave.status.isEmpty() && wave.file.getFileName() == "wavenet.nam", wave.status);
-        run();
+        for (int i = 0; i < 7; ++i)
+            run();
         expect(std::isfinite(audio.getSample(0, 128)) && audio.getSample(0, 128) != 0.125f);
         expect(rack.remove(key));
         run();
@@ -359,9 +363,13 @@ private:
 };
 }
 
-int main()
+int benchmarkRates();
+
+int main(int argc, char** argv)
 {
     juce::ScopedJuceInitialiser_GUI juce;
+    if (argc == 2 && std::string_view(argv[1]) == "--benchmark")
+        return benchmarkRates();
     EngineTests tests;
     struct Runner final : juce::UnitTestRunner
     {

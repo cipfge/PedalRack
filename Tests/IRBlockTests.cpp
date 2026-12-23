@@ -272,7 +272,7 @@ private:
         expect(amplitude(16000) < 0.01f);
     }
 
-    bool ready(PluginProcessor& processor, size_t count)
+    bool ready(PluginProcessor& processor, size_t count, bool missing = false)
     {
         juce::MidiBuffer midi;
         Buffer b(2, 64);
@@ -281,7 +281,7 @@ private:
             b.clear();
             processor.processBlock(b, midi);
             const auto items = processor.rack.items();
-            if (processor.engine.chain().orderIds().size() == count
+            if ((missing || !processor.engine.isRestoring()) && processor.engine.chain().orderIds().size() == count
                 && std::none_of(items.begin(), items.end(), [](const auto& item) { return item.loading; }))
                 return true;
             juce::Thread::sleep(2);
@@ -358,7 +358,13 @@ private:
         auto tree = rack.save();
         tree.getChild(0).setProperty("path", directory.getChildFile("missing.nam").getFullPathName(), nullptr);
         tree.getChild(2).setProperty("path", directory.getChildFile("missing.wav").getFullPathName(), nullptr);
-        expect(rack.restore(tree) && ready(restored, 3));
+        expect(rack.restore(tree) && ready(restored, 3, true));
+        expect(restored.engine.isRestoring());
+        Buffer muted(2, 128);
+        constant(muted, 0.25f);
+        juce::MidiBuffer midi;
+        restored.processBlock(muted, midi);
+        expect(muted.getMagnitude(0, 128) == 0.0f);
         expect(rack.items()[0].status.isNotEmpty() && rack.items()[2].status.isNotEmpty());
         expect(rack.save().getChild(2)["path"].toString().endsWith("missing.wav"));
         rack.load(cabinet, wav);
