@@ -83,6 +83,7 @@ public:
         dynamics();
         dualRouting();
         emptyMonoRack();
+        rackScrolling();
         gateControls();
         pedals();
         compression();
@@ -361,6 +362,42 @@ private:
         check(true);
         gate->setValueNotifyingHost(0.0f);
         check(false);
+    }
+
+    void rackScrolling()
+    {
+        beginTest("Overflow shows both arrows and allows scrolling back to the last block");
+        for (auto style : { PluginEditor::Theme::classic, PluginEditor::Theme::minimalistic })
+        {
+            PluginProcessor processor;
+            processor.prepareToPlay(48000, 64);
+            for (int i = 0; i < 5; ++i)
+                processor.rack.add(Rack::Type::eq);
+            PluginEditor editor(processor, style);
+            auto* view = editor.getChildComponent(0);
+            const auto findButton = [view](const juce::String& label) -> juce::TextButton*
+            {
+                for (auto* child : view->getChildren())
+                    if (auto* button = dynamic_cast<juce::TextButton*>(child);
+                        button && button->getButtonText() == label)
+                        return button;
+                return nullptr;
+            };
+            auto* left = findButton("<");
+            auto* right = findButton(">");
+            auto* remove = findButton("Remove");
+            expect(left && right && remove);
+            if (!left || !right || !remove)
+                continue;
+            expect(left->isVisible() && right->isVisible() && left->isEnabled() && !right->isEnabled());
+            left->onClick();
+            expect(left->isVisible() && right->isVisible() && !left->isEnabled() && right->isEnabled());
+            expect(view->getComponentAt(right->getBounds().getCentre()) == right);
+            right->onClick();
+            expect(left->isEnabled() && !right->isEnabled());
+            remove->onClick();
+            expect(!left->isVisible() && !right->isVisible());
+        }
     }
 
     void emptyMonoRack()

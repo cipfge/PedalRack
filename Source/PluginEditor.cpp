@@ -615,8 +615,11 @@ void PluginEditor::View::refresh()
             slider.setValue((n == 0 ? pedal->drive : pedal->tone).load() / 10.0f, dontSendNotification);
     }
     const bool space = rows.size() < SignalChain::capacity;
-    prev.setVisible(!two && first > 0);
-    next.setVisible(!two && first + 4 < count);
+    const bool overflow = !two && count > tileCount();
+    prev.setVisible(overflow);
+    next.setVisible(overflow);
+    prev.setEnabled(first > 0);
+    next.setEnabled(first + tileCount() < count);
     for (auto* b : { &up, &down, &remove, &copy })
         b->setVisible(row != nullptr);
     up.setEnabled(i > 0);
@@ -764,10 +767,11 @@ void PluginEditor::View::drawDual(Graphics& g)
         text(g, bottom ? "B" : "A", { 118, y + 28, 38, 46 }, 24, current ? accent : RackLook::muted);
         g.setColour(RackLook::line);
         g.drawHorizontalLine(cy, 157, 753);
-        if (offset > 0)
-            text(g, "<", { 118, y + 74, 38, 32 }, 20);
-        if (offset + 4 < count)
-            text(g, ">", { 156, y + 74, 38, 32 }, 20);
+        if (count > 4)
+        {
+            text(g, "<", { 118, y + 74, 38, 32 }, 20, offset > 0 ? accent : RackLook::muted);
+            text(g, ">", { 156, y + 74, 38, 32 }, 20, offset + 4 < count ? accent : RackLook::muted);
+        }
         if (items.size() < SignalChain::capacity)
             for (const int x : { 158, 713 })
             {
