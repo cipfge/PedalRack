@@ -758,15 +758,17 @@ void PluginEditor::View::refresh()
 
 void PluginEditor::View::drawMeters(Graphics& g, int x, bool input)
 {
+    const bool monoInput = input && !two;
+    const int channels = monoInput ? 1 : 2;
     const bool active = selected == (input ? inputKey : outputKey);
     if (look.minimal)
     {
         text(g, input ? "INPUT" : "OUTPUT", { x, 80, 104, 24 }, 17, active ? look.accent() : Colours::white);
-        for (int c = 0; c < 2; ++c)
+        for (int c = 0; c < channels; ++c)
         {
             const auto db = Decibels::gainToDecibels(levels[static_cast<size_t>(c + (input ? 0 : 2))]);
             const float height = std::clamp(db + 60.0f, 0.0f, 60.0f) * 2.6f;
-            const float px = static_cast<float>(x + 36 + c * 19);
+            const float px = monoInput ? x + 45.5f : static_cast<float>(x + 36 + c * 19);
             g.setColour(Colour(0xff333333));
             g.fillRoundedRectangle(px, 120, 13, 156, 4);
             g.setColour(db >= 0 ? Colour(0xffff5654) : look.accent());
@@ -782,9 +784,9 @@ void PluginEditor::View::drawMeters(Graphics& g, int x, bool input)
     text(g, input ? "INPUT" : "OUTPUT", { x, 80, 104, 24 }, 17, active ? look.accent() : Colours::white);
     for (int db : { 0, -6, -12, -18, -24, -36, -48, -60 })
         text(g, String(db), { x + 7, 103 - db * 168 / 60, 30, 14 }, 12, RackLook::muted, Justification::centredRight);
-    for (int c = 0; c < 2; ++c)
+    for (int c = 0; c < channels; ++c)
     {
-        const int px = x + 45 + c * 20;
+        const int px = x + (monoInput ? 55 : 45 + c * 20);
         const auto level = Decibels::gainToDecibels(levels[static_cast<size_t>(c + (input ? 0 : 2))]);
         for (int j = 0; j < 30; ++j)
         {
