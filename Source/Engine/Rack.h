@@ -3,6 +3,7 @@
 #include <juce_data_structures/juce_data_structures.h>
 
 #include "AudioEngine.h"
+#include "../DSP/CompressorBlock.h"
 #include "../DSP/DriveBlock.h"
 #include "../DSP/NamBlock.h"
 #include "../DSP/IRBlock.h"
@@ -11,7 +12,7 @@
 class Rack
 {
 public:
-    enum class Type { nam, ir, overdrive, distortion };
+    enum class Type { nam, ir, overdrive, distortion, compressor };
     using Key = juce::String;
     struct Item
     {
@@ -23,6 +24,7 @@ public:
         NamLevels levels;
         std::shared_ptr<IRControls> ir;
         std::shared_ptr<DriveControls> pedal;
+        std::shared_ptr<CompressorControls> compressor;
     };
 
     explicit Rack(AudioEngine&, NamCalibration = {});

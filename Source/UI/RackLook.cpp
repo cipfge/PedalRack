@@ -143,6 +143,8 @@ void RackLook::drawModule(Graphics& g, Rectangle<int> area, bool cabinet, Colour
         g.strokePath(handle, PathStrokeType(2));
         g.drawRoundedRectangle(3, 12, 174, 73, 6, 2);
         g.drawRoundedRectangle(9, 18, 162, 61, 3, 1.5f);
+        g.setFont(FontOptions(20, Font::bold | Font::italic));
+        g.drawText("NAM", 9, 18, 162, 31, Justification::centred);
         g.drawLine(9, 49, 171, 49, 1.5f);
         g.fillEllipse(20, 62, 4, 4);
         for (float x = 44; x <= 152; x += 27)
@@ -154,13 +156,13 @@ void RackLook::drawModule(Graphics& g, Rectangle<int> area, bool cabinet, Colour
 }
 
 
-void RackLook::drawPedal(Graphics& g, Rectangle<int> area, bool distortion, Colour ink, bool bypass)
+void RackLook::drawPedal(Graphics& g, Rectangle<int> area, PedalArt art, Colour ink, bool bypass)
 {
     Graphics::ScopedSaveState save(g);
     const auto scale = std::min(area.getWidth()/104.0f, area.getHeight()/150.0f);
     g.addTransform(AffineTransform::translation(-52, -75).scaled(scale)
                        .translated(static_cast<float>(area.getCentreX()), static_cast<float>(area.getCentreY())));
-    const auto body = distortion ? Colour(0xffe25824) : Colour(0xff199865);
+    const auto body = art.body;
     if (!minimal)
     {
         g.setColour(Colours::black);
@@ -180,7 +182,7 @@ void RackLook::drawPedal(Graphics& g, Rectangle<int> area, bool distortion, Colo
         g.drawLine(x, 16, x, 24, 2);
     }
     g.setFont(FontOptions(20, Font::bold | Font::italic));
-    g.drawText(distortion ? "DIST" : "OD", 5, 45, 94, 26, Justification::centred);
+    g.drawText(art.label, 5, 45, 94, 26, Justification::centred);
     g.setColour(bypass ? line : minimal ? ink : Colour(0xffffedaa));
     g.fillEllipse(48, 77, 8, 8);
     if (!minimal)

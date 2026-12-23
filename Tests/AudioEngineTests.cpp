@@ -80,6 +80,7 @@ public:
         transparency();
         dynamics();
         pedals();
+        compression();
         editing();
         concurrentEdits();
         state();
@@ -113,6 +114,82 @@ private:
                         expect(f.engine.outputPeak(1) == 0);
                 }
             }
+    }
+
+    void compression()
+    {
+        beginTest("Compressor ratio, stereo linking, attack, release and bypass");
+        for (double rate : { 44100.0, 48000.0, 88200.0, 96000.0 })
+        {
+            CompressorBlock block;
+            block.prepare({ rate, 257, 2 });
+            expect(block.latencySamples() == 0);
+            Buffer buffer(2, 257);
+            const auto run = [&](float peak, size_t frames)
+            {
+                fill(buffer, peak);
+                buffer.applyGain(0, 0, 257, -0.25f);
+                block.process(ProcessingBlock::Audio(buffer).getSubBlock(0, frames));
+                const auto n = static_cast<int>(frames - 1);
+                expectWithinAbsoluteError(buffer.getSample(0, n), -0.25f * buffer.getSample(1, n), 0.000001f);
+                return buffer.getSample(1, n);
+            };
+            const auto slow = run(1, 17);
+            block.controls->attack = 0;
+            block.reset();
+            expect(run(1, 17) < slow);
+            for (int i = 0; i < 32; ++i)
+                run(1, 257);
+            expectWithinAbsoluteError(block.controls->reductionDb.load(), 12.0f, 0.01f);
+            expectWithinAbsoluteError(run(1, 1), juce::Decibels::decibelsToGain(-12.0f), 0.001f);
+            run(0, 257);
+            expect(block.controls->reductionDb > 10);
+            for (int i = 0; i < 480; ++i)
+                run(0, 257);
+            expect(block.controls->reductionDb < 0.01f);
+            block.controls->levelDb = -6;
+            block.controls->sustain = 0;
+            block.reset();
+            expectWithinAbsoluteError(run(1, 257), juce::Decibels::decibelsToGain(-6.0f), 0.00001f);
+            block.setBypassed(true);
+            expect(run(1, 1) < 0.6f);
+            for (int i = 0; i < 4; ++i)
+                run(1, 257);
+            expect(run(1, 1) == 1);
+            block.setBypassed(false);
+            block.controls->levelDb = 0;
+            block.prepare({ rate, 257, 1 });
+            Buffer mono(1, 257);
+            fill(mono, 0.5f);
+            block.process(ProcessingBlock::Audio(mono));
+            expect(mono.getSample(0, 256) == 0.5f);
+        }
+        beginTest("Compressor state, duplication and ordering");
+        PluginProcessor processor;
+        auto& rack = processor.rack;
+        rack.add(Rack::Type::nam);
+        const auto key = rack.add(Rack::Type::compressor, true);
+        auto controls = rack.items().front().compressor;
+        controls->sustain = 8;
+        controls->attack = 3;
+        controls->levelDb = 6;
+        const auto copy = rack.duplicate(key);
+        controls->sustain = 2;
+        expect(rack.bypass(copy, true) && rack.move(copy, 1));
+        expect(rack.restore(rack.save()));
+        const auto rows = rack.items();
+        expect(rows.size() == 3 && rows[0].compressor->sustain == 2 && rows[2].bypass
+               && rows[2].compressor->sustain == 8 && rows[2].compressor->attack == 3
+               && rows[2].compressor->levelDb == 6);
+        expect(rack.remove(copy));
+        processor.prepareToPlay(48000, 64);
+        Buffer audio(2, 1024);
+        fill(audio, 1);
+        juce::MidiBuffer midi;
+        processor.processBlock(audio, midi);
+        // Sustain 2 sets a -4 dB threshold. At 4:1 the restored +6 dB level gives +3 dB net.
+        expectWithinAbsoluteError(rows[0].compressor->reductionDb.load(), 3.0f, 0.01f);
+        expectWithinAbsoluteError(audio.getSample(0, 1023), juce::Decibels::decibelsToGain(3.0f), 0.001f);
     }
 
     void pedals()
@@ -556,7 +633,7 @@ int main(int argc, char** argv)
         const auto output = juce::File::getCurrentWorkingDirectory().getChildFile(argv[2]);
         if (output.createDirectory().failed())
             return 1;
-        for (const auto* panel : { "input", "nam", "ir", "od", "dist" })
+        for (const auto* panel : { "input", "nam", "ir", "od", "dist", "comp" })
         {
             if (std::string_view(panel) == "nam")
                 processor.rack.add(Rack::Type::nam);
@@ -566,6 +643,8 @@ int main(int argc, char** argv)
                 processor.rack.add(Rack::Type::overdrive);
             if (std::string_view(panel) == "dist")
                 processor.rack.add(Rack::Type::distortion);
+            if (std::string_view(panel) == "comp")
+                processor.rack.add(Rack::Type::compressor);
             juce::AudioBuffer<float> buffer(2, 64);
             juce::MidiBuffer midi;
             fill(buffer, 0.25f);

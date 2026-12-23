@@ -7,6 +7,7 @@ using namespace juce;
 namespace
 {
 constexpr int designWidth = 1120, designHeight = 700;
+constexpr int calibrationX = 585;
 constexpr auto inputKey = "input";
 constexpr auto outputKey = "output";
 
@@ -21,6 +22,19 @@ void text(Graphics& g, const String& s, Rectangle<int> area, float size,
 File themeFile()
 {
     return File::getSpecialLocation(File::userApplicationDataDirectory).getChildFile("PedalRack/theme.txt");
+}
+
+String pedalName(Rack::Type type)
+{
+    if (type == Rack::Type::compressor) return "Compressor";
+    return type == Rack::Type::distortion ? "Distortion" : "Overdrive";
+}
+
+RackLook::PedalArt pedalArt(Rack::Type type)
+{
+    if (type == Rack::Type::compressor) return { "COMP", Colour(0xff2879cd) };
+    if (type == Rack::Type::distortion) return { "DIST", Colour(0xffe25824) };
+    return { "OD", Colour(0xff199865) };
 }
 
 void knob(Slider& s)
@@ -83,6 +97,7 @@ private:
     Rack::Key selected, dragging;
     std::shared_ptr<IRControls> ir;
     std::shared_ptr<DriveControls> pedal;
+    std::shared_ptr<CompressorControls> compressor;
     std::array<Slider, 3> pedalSliders;
     ToggleButton calibrate { "NAM calibration" };
     Slider interfaceInput;
@@ -171,7 +186,7 @@ PluginEditor::View::View(PluginProcessor& p, Theme style)
     };
     load.onClick = [this]
     {
-        if (pedal)
+        if (pedal || compressor)
             return;
         chooser = std::make_unique<FileChooser>(ir ? "Choose an impulse response" : "Choose a NAM model",
                                                 File(), ir ? "*.wav" : "*.nam");
@@ -236,27 +251,32 @@ PluginEditor::View::View(PluginProcessor& p, Theme style)
         slider.setBounds(400 + static_cast<int>(i) * 233, 444, 170, 181);
         slider.setRange(0, 10, 0.1);
         slider.setNumDecimalPlacesToDisplay(1);
-        slider.setDoubleClickReturnValue(true, i == 0 ? 3.5 : 5.0);
+        slider.setDoubleClickReturnValue(true, 5.0);
         slider.onValueChange = [this, i]
         {
-            if (!pedal)
+            if (!pedal && !compressor)
                 return;
             const auto v = static_cast<float>(pedalSliders[i].getValue());
-            if (i == 0) pedal->drive = v * 10.0f;
-            if (i == 1) pedal->tone = v * 10.0f;
-            // Centre Level at 0 dB while retaining the full -60 to +12 dB range.
-            if (i == 2) pedal->levelDb = (v - 5.0f) * (v < 5.0f ? 12.0f : 2.4f);
+            if (i == 2)
+            {
+                auto& db = compressor ? compressor->levelDb : pedal->levelDb;
+                db = (v - 5.0f) * (v < 5.0f ? 12.0f : 2.4f);
+            }
+            else if (compressor)
+                (i == 0 ? compressor->sustain : compressor->attack) = v;
+            else
+                (i == 0 ? pedal->drive : pedal->tone) = v * 10.0f;
             changed();
         };
     }
     addChildComponent(calibrate);
-    calibrate.setBounds(32, 406, 230, 36);
+    calibrate.setBounds(calibrationX + 32, 406, 230, 36);
     addChildComponent(interfaceInput);
     interfaceInput.setName("Interface input at 0 dBFS");
     interfaceInput.setSliderStyle(Slider::LinearBar);
     interfaceInput.setTextBoxStyle(Slider::TextBoxLeft, false, 128, 34);
     interfaceInput.setTextValueSuffix(" dBu");
-    interfaceInput.setBounds(362, 450, 128, 34);
+    interfaceInput.setBounds(calibrationX + 362, 450, 128, 34);
     theme.setName("Theme");
     theme.addItem("Classic", 1);
     theme.addItem("Minimalistic", 2);
@@ -354,6 +374,8 @@ void PluginEditor::View::timerCallback()
     }
     repaint(0, 60, 115, 265);
     repaint(1005, 60, 115, 265);
+    if (compressor)
+        repaint(12, 585, 322, 60);
     if (selected == outputKey)
         repaint(258, 462, 604, 110);
     if (++tick == 6)
@@ -377,6 +399,8 @@ void PluginEditor::View::refresh()
     const auto* row = i >= 0 ? &rows[static_cast<size_t>(i)] : nullptr;
     ir = row ? row->ir : nullptr;
     pedal = row ? row->pedal : nullptr;
+    compressor = row ? row->compressor : nullptr;
+    pedalSliders[0].setDoubleClickReturnValue(true, compressor ? 5.0 : 3.5);
     const bool nam = row && row->type == Rack::Type::nam;
     calibrate.setVisible(nam);
     const bool hasCalibration = nam && (row->levels.input || row->levels.output);
@@ -386,14 +410,18 @@ void PluginEditor::View::refresh()
     for (size_t n = 0; n < pedalSliders.size(); ++n)
     {
         auto& slider = pedalSliders[n];
-        slider.setVisible(pedal != nullptr);
-        if (pedal && !slider.isMouseButtonDown())
+        slider.setVisible(pedal || compressor);
+        if ((!pedal && !compressor) || slider.isMouseButtonDown())
+            continue;
+        if (n == 2)
         {
-            const auto db = pedal->levelDb.load();
-            const auto level = 5.0f + db / (db < 0 ? 12.0f : 2.4f);
-            slider.setValue(n == 0 ? pedal->drive.load() / 10.0f
-                                   : n == 1 ? pedal->tone.load() / 10.0f : level, dontSendNotification);
+            const auto db = (compressor ? compressor->levelDb : pedal->levelDb).load();
+            slider.setValue(5.0f + db / (db < 0 ? 12.0f : 2.4f), dontSendNotification);
         }
+        else if (compressor)
+            slider.setValue((n == 0 ? compressor->sustain : compressor->attack).load(), dontSendNotification);
+        else
+            slider.setValue((n == 0 ? pedal->drive : pedal->tone).load() / 10.0f, dontSendNotification);
     }
     const bool space = rows.size() < SignalChain::capacity;
     prev.setVisible(first > 0);
@@ -411,7 +439,7 @@ void PluginEditor::View::refresh()
     lite.setVisible(row && row->a2);
     lite.setEnabled(row && !row->loading);
     lite.setToggleState(row && row->lite, dontSendNotification);
-    lite.setBounds(554, 558, 210, 38);
+    lite.setBounds(284, 558, 210, 38);
     mono.setVisible(owner.getTotalNumInputChannels() == 2);
     gate.setVisible(selected == inputKey);
     for (size_t n = 0; n < sliders.size(); ++n)
@@ -424,15 +452,15 @@ void PluginEditor::View::refresh()
             slider.setValue(n == 0 ? ir->gainDb.load() : n == 1 ? ir->lowCut.load() : ir->highCut.load(),
                             dontSendNotification);
     }
-    load.setVisible(row && !pedal);
-    info.setVisible(row && !pedal);
-    if (row && !pedal)
+    load.setVisible(row && !pedal && !compressor);
+    info.setVisible(row && !pedal && !compressor);
+    if (row && !pedal && !compressor)
     {
         const auto filename = row->file.getFileName();
-        load.setBounds(ir ? 270 : 550, 453, ir ? 270 : 490, 44);
+        load.setBounds(ir ? 270 : 280, 453, ir ? 270 : 285, 44);
         load.setButtonText(filename.isEmpty() ? (ir ? "Load WAV..." : "Load NAM...") : filename);
         load.setTooltip(row->file.getFullPathName());
-        info.setBounds(ir ? 270 : 550, 501, ir ? 276 : 490, 53);
+        info.setBounds(ir ? 270 : 280, 501, ir ? 276 : 285, 53);
         auto detail = row->status;
         if (ir && filename.isNotEmpty() && detail.startsWith(filename + " | "))
             detail = detail.substring(filename.length() + 3);
@@ -539,9 +567,8 @@ void PluginEditor::View::drawChain(Graphics& g)
         const auto* item = rows.empty() ? nullptr : &rows[static_cast<size_t>(i)];
         const bool cab = item ? item->ir != nullptr : i == 1;
         const bool active = item && item->key == selected;
-        const bool drive = item && item->pedal;
-        const bool dist = drive && item->type == Rack::Type::distortion;
-        const String label = drive ? (dist ? "Distortion" : "Overdrive") : cab ? "IR" : "NAM";
+        const bool isPedal = item && (item->pedal || item->compressor);
+        const String label = isPedal ? pedalName(item->type) : cab ? "IR" : "NAM";
         if (look.minimal)
         {
             const auto colour = active || drop == i ? look.accent() : RackLook::muted;
@@ -551,8 +578,8 @@ void PluginEditor::View::drawChain(Graphics& g)
             g.drawRoundedRectangle(box.toFloat(), 7, active || drop == i ? 2.0f : 1.0f);
             const auto icon = box.reduced(16, 0).withTrimmedTop(32).withTrimmedBottom(39);
             const auto ink = item && item->bypass ? RackLook::line : colour;
-            if (drive)
-                look.drawPedal(g, icon, dist, ink, item->bypass);
+            if (isPedal)
+                look.drawPedal(g, icon, pedalArt(item->type), ink, item->bypass);
             else
                 RackLook::drawModule(g, icon, cab, ink);
             text(g, label, box.withTrimmedTop(144), 20);
@@ -570,8 +597,8 @@ void PluginEditor::View::drawChain(Graphics& g)
                 g.drawRoundedRectangle(art.toFloat(), 10, 2.5f);
             }
             g.setOpacity(item && item->bypass ? 0.32f : 1.0f);
-            if (drive)
-                look.drawPedal(g, art.reduced(8), dist, Colours::white, item->bypass);
+            if (isPedal)
+                look.drawPedal(g, art.reduced(8), pedalArt(item->type), Colours::white, item->bypass);
             else
                 g.drawImageWithin(cab ? cabinet : amp, cx - art.getWidth()/2 + 5, 84, art.getWidth()-10, 171,
                               RectanglePlacement::centred);
@@ -640,15 +667,25 @@ void PluginEditor::View::drawPanel(Graphics& g)
         }
         return;
     }
-    if (pedal)
+    if (pedal || compressor)
     {
         const auto& row = rows[static_cast<size_t>(index())];
-        const bool dist = row.type == Rack::Type::distortion;
-        text(g, dist ? "DISTORTION" : "OVERDRIVE", { 102, 335, 388, 52 }, 24, Colours::white, Justification::centredLeft);
-        look.drawPedal(g, { 76, 412, 192, 220 }, dist, look.accent(), row.bypass);
+        text(g, pedalName(row.type).toUpperCase(), { 102, 335, 388, 52 }, 24, Colours::white, Justification::centredLeft);
+        look.drawPedal(g, { 76, 412, 192, compressor ? 168 : 220 }, pedalArt(row.type), look.accent(), row.bypass);
+        if (compressor)
+        {
+            const float db = compressor->reductionDb.load();
+            text(g, "Gain reduction", { 38, 585, 172, 26 }, 15, RackLook::muted, Justification::centredLeft);
+            text(g, String(db, 1) + " dB", { 207, 585, 99, 26 }, 15, look.accent(), Justification::centredRight);
+            g.setColour(RackLook::line);
+            g.fillRoundedRectangle(38, 616, 268, 7, 3);
+            g.setColour(look.accent());
+            if (db > 0.05f)
+                g.fillRoundedRectangle(38, 616, 268 * std::min(db / 30.0f, 1.0f), 7, 3);
+        }
         g.setColour(RackLook::line);
         g.drawVerticalLine(338, 415, 627);
-        constexpr std::array names { "Drive", "Tone", "Level" };
+        const std::array names { compressor ? "Sustain" : "Drive", compressor ? "Attack" : "Tone", "Level" };
         for (size_t i = 0; i < pedalSliders.size(); ++i)
             text(g, names[i], pedalSliders[i].getBounds().withY(405).withHeight(36), 20);
         return;
@@ -656,7 +693,7 @@ void PluginEditor::View::drawPanel(Graphics& g)
     text(g, ir ? "CABINET IR" : "NAM CAPTURE", { 102, 335, 388, 52 }, 24, Colours::white, Justification::centredLeft);
     g.setColour(RackLook::line);
     g.drawVerticalLine(89, 346, 376);
-    g.drawVerticalLine(ir ? 249 : 515, 415, 627);
+    g.drawVerticalLine(ir ? 249 : 260, 415, 627);
     if (ir)
     {
         if (look.minimal)
@@ -672,6 +709,19 @@ void PluginEditor::View::drawPanel(Graphics& g)
     }
     else
     {
+        if (look.minimal)
+            RackLook::drawModule(g, { 34, 458, 202, 124 }, false, RackLook::muted);
+        else
+            g.drawImageWithin(amp, 16, 412, 239, 215, RectanglePlacement::centred);
+        text(g, "NEURAL AMP MODELER", { 285, 415, 275, 30 }, 15, RackLook::muted, Justification::centredLeft);
+        if (!lite.isVisible())
+            text(g, "Mono model  /  Independent stereo", { 285, 562, 280, 30 }, 15,
+                 RackLook::muted, Justification::centredLeft, Font::plain);
+        g.setColour(RackLook::line);
+        g.drawVerticalLine(calibrationX, 415, 627);
+
+        Graphics::ScopedSaveState save(g);
+        g.setOrigin(calibrationX, 0);
         const auto& refs = rows[static_cast<size_t>(index())].levels;
         const bool on = calibrate.getToggleState();
         text(g, calibrate.isEnabled() ? "All NAM blocks" : "No calibration metadata",
@@ -693,10 +743,6 @@ void PluginEditor::View::drawPanel(Graphics& g)
         }
         text(g, "Missing capture levels are left unadjusted. Limit +/-24 dB.",
              { 32, 594, 465, 33 }, 15, RackLook::muted, Justification::centredLeft, Font::plain);
-        text(g, "NEURAL AMP MODELER", { 555, 415, 400, 30 }, 15, RackLook::muted, Justification::centredLeft);
-        if (!lite.isVisible())
-            text(g, "Mono model  /  Independent stereo processing", { 555, 562, 450, 30 }, 16,
-                 RackLook::muted, Justification::centredLeft, Font::plain);
     }
 }
 
@@ -727,12 +773,13 @@ void PluginEditor::View::showMenu(bool adding, bool front)
         menu.addItem(1, "NAM Capture");
         menu.addItem(2, "Cabinet IR");
         menu.addSeparator();
+        menu.addItem(10, "Compressor");
         menu.addItem(8, "Overdrive");
         menu.addItem(9, "Distortion");
     }
     else
     {
-        if (!pedal)
+        if (!pedal && !compressor)
             menu.addItem(3, "Load file...");
         menu.addItem(4, "Duplicate", copy.isEnabled());
         menu.addItem(5, "Move left", up.isEnabled());
@@ -749,6 +796,7 @@ void PluginEditor::View::showMenu(bool adding, bool front)
             {
                 case 1: safe->add(Rack::Type::nam, front); break;
                 case 2: safe->add(Rack::Type::ir, front); break;
+                case 10: safe->add(Rack::Type::compressor, front); break;
                 case 8: safe->add(Rack::Type::overdrive, front); break;
                 case 9: safe->add(Rack::Type::distortion, front); break;
                 case 3: safe->load.triggerClick(); break;
@@ -792,7 +840,7 @@ void PluginEditor::View::mouseDown(const MouseEvent& e)
 
 void PluginEditor::View::mouseDoubleClick(const MouseEvent&)
 {
-    if (!pedal && dragging.isNotEmpty())
+    if (!pedal && !compressor && dragging.isNotEmpty())
         load.triggerClick();
 }
 

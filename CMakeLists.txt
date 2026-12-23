@@ -41,6 +41,8 @@ target_sources(PedalRack PRIVATE
     Source/Engine/SignalChain.cpp
     Source/Engine/SignalChain.h
     Source/DSP/Level.h
+    Source/DSP/CompressorBlock.h
+    Source/DSP/CompressorBlock.cpp
     Source/DSP/DriveBlock.h
     Source/DSP/DriveBlock.cpp
     Source/DSP/IRBlock.h

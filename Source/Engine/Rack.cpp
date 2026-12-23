@@ -9,6 +9,7 @@ const char* nodeName(Rack::Type type)
         case Rack::Type::nam: return "NAM";
         case Rack::Type::ir: return "IR";
         case Rack::Type::overdrive: return "Overdrive";
+        case Rack::Type::compressor: return "Compressor";
         case Rack::Type::distortion: return "Distortion";
     }
     jassertfalse;
@@ -157,7 +158,7 @@ bool Rack::load(const Key& key, const juce::File& file)
 {
     std::scoped_lock lock(mutex);
     auto* slot = find(key);
-    if (!slot || slot->item.pedal || file == juce::File())
+    if (!slot || slot->item.pedal || slot->item.compressor || file == juce::File())
         return false;
     if (slot->item.ir)
         slot->item.ir->load(file);
@@ -303,7 +304,13 @@ juce::ValueTree Rack::encode(const Slot& slot)
     juce::ValueTree node(nodeName(item.type));
     node.setProperty("id", item.key, nullptr);
     node.setProperty("bypass", item.bypass, nullptr);
-    if (item.pedal)
+    if (item.compressor)
+    {
+        node.setProperty("sustain", item.compressor->sustain.load(), nullptr);
+        node.setProperty("attack", item.compressor->attack.load(), nullptr);
+        node.setProperty("level", item.compressor->levelDb.load(), nullptr);
+    }
+    else if (item.pedal)
     {
         node.setProperty("drive", item.pedal->drive.load(), nullptr);
         node.setProperty("tone", item.pedal->tone.load(), nullptr);
@@ -340,7 +347,17 @@ Rack::Slot Rack::decode(const juce::ValueTree& node)
         const float value = static_cast<float>(node[property]);
         return std::isfinite(value) ? std::clamp(value, low, high) : 0.0f;
     };
-    if (node.hasType("Overdrive") || node.hasType("Distortion"))
+    if (node.hasType("Compressor"))
+    {
+        item.type = Type::compressor;
+        auto block = std::make_unique<CompressorBlock>();
+        item.compressor = block->controls;
+        if (node.hasProperty("sustain")) item.compressor->sustain = bounded("sustain", 0, 10);
+        if (node.hasProperty("attack")) item.compressor->attack = bounded("attack", 0, 10);
+        item.compressor->levelDb = bounded("level", -60, 12);
+        slot.entry = { block->getInstanceId(), std::move(block) };
+    }
+    else if (node.hasType("Overdrive") || node.hasType("Distortion"))
     {
         item.type = node.hasType("Distortion") ? Type::distortion : Type::overdrive;
         auto block = std::make_unique<DriveBlock>(item.type == Type::distortion);
@@ -388,7 +405,7 @@ bool Rack::restore(const juce::ValueTree& tree)
     {
         const auto key = node["id"].toString();
         const auto path = node["path"].toString();
-        const bool pedal = node.hasType("Overdrive") || node.hasType("Distortion");
+        const bool pedal = node.hasType("Compressor") || node.hasType("Overdrive") || node.hasType("Distortion");
         if ((!pedal && !node.hasType("NAM") && !node.hasType("IR")) || key.isEmpty()
             || (pedal && path.isNotEmpty())
             || (path.isNotEmpty() && !juce::File::isAbsolutePath(path))
