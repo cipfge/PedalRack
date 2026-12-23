@@ -4,6 +4,7 @@
 
 struct DriveControls
 {
+    std::atomic<bool> buffered { false };
     std::atomic<float> drive { 35 }, tone { 50 }, levelDb { 0 };
 };
 

@@ -89,6 +89,7 @@ public:
         compression();
         graphicEQ();
         reverb();
+        fuzz();
         analogDelay();
         editing();
         concurrentEdits();
@@ -137,6 +138,39 @@ private:
         const auto rows = rack.items();
         expect(rows.size() == 2 && rows.front().reverb->time == 2 && rows.back().reverb->time == 8
                && rows.back().reverb->mode == ReverbControls::shimmer);
+    }
+
+    void fuzz()
+    {
+        beginTest("Fuzz input loading, drive, channel isolation and latency");
+        const auto render = [this](float drive, bool buffered)
+        {
+            FuzzBlock block;
+            block.controls->drive = drive;
+            block.controls->buffered = buffered;
+            block.prepare({ 48000, 4096, 2 });
+            Buffer audio(2, 4096);
+            audio.clear();
+            for (int n = 0; n < 4096; ++n)
+                audio.setSample(0, n, 0.02f * std::sin(0.7f * static_cast<float>(n)));
+            block.process(ProcessingBlock::Audio(audio));
+            expect(block.latencySamples() > 0 && audio.getMagnitude(1, 0, 4096) == 0);
+            return audio.getRMSLevel(0, 2048, 2048);
+        };
+        const auto low = render(10, false);
+        expect(low > 0 && render(10, true) > low && render(90, false) > low);
+        PluginProcessor processor;
+        auto& rack = processor.rack;
+        const auto key = rack.add(Rack::Type::fuzz);
+        auto settings = rack.items().front().pedal;
+        settings->buffered = true;
+        settings->drive = 83;
+        rack.duplicate(key);
+        settings->buffered = false;
+        expect(rack.restore(rack.save()));
+        const auto rows = rack.items();
+        expect(rows.size() == 2 && !rows.front().pedal->buffered && rows.back().pedal->buffered
+               && rows.back().pedal->drive == 83 && rows.back().type == Rack::Type::fuzz);
     }
 
     void analogDelay()
@@ -1050,7 +1084,7 @@ int main(int argc, char** argv)
         if (output.createDirectory().failed())
             return 1;
         processor.parameters.getParameter("monoInput")->setValueNotifyingHost(1);
-        for (const auto* panel : { "input", "nam", "ir", "od", "dist", "comp", "eq", "reverb", "delay", "dual" })
+        for (const auto* panel : { "input", "nam", "ir", "od", "dist", "comp", "eq", "reverb", "fuzz", "delay", "dual" })
         {
             if (std::string_view(panel) == "nam")
                 processor.rack.add(Rack::Type::nam);
@@ -1072,6 +1106,8 @@ int main(int argc, char** argv)
             }
             if (std::string_view(panel) == "reverb")
                 processor.rack.add(Rack::Type::reverb);
+            if (std::string_view(panel) == "fuzz")
+                processor.rack.add(Rack::Type::fuzz);
             if (std::string_view(panel) == "delay")
                 processor.rack.add(Rack::Type::delay);
             if (std::string_view(panel) == "dual")

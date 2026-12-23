@@ -6,6 +6,7 @@
 #include "../DSP/CompressorBlock.h"
 #include "../DSP/GraphicEQBlock.h"
 #include "../DSP/AnalogDelayBlock.h"
+#include "../DSP/FuzzBlock.h"
 #include "../DSP/ReverbBlock.h"
 #include "../DSP/DriveBlock.h"
 #include "../DSP/NamBlock.h"
@@ -15,7 +16,7 @@
 class Rack
 {
 public:
-    enum class Type { nam, ir, overdrive, distortion, compressor, eq, reverb, delay };
+    enum class Type { nam, ir, overdrive, distortion, compressor, eq, reverb, fuzz, delay };
     using Key = juce::String;
     struct Item
     {

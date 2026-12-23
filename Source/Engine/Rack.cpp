@@ -12,6 +12,7 @@ const char* nodeName(Rack::Type type)
         case Rack::Type::ir: return "IR";
         case Rack::Type::overdrive: return "Overdrive";
         case Rack::Type::reverb: return "Reverb";
+        case Rack::Type::fuzz: return "Fuzz";
         case Rack::Type::delay: return "AnalogDelay";
         case Rack::Type::eq: return "GraphicEQ";
         case Rack::Type::compressor: return "Compressor";
@@ -345,6 +346,8 @@ juce::ValueTree Rack::encode(const Slot& slot)
     }
     else if (item.pedal)
     {
+        if (item.type == Type::fuzz)
+            node.setProperty("buffered", item.pedal->buffered.load(), nullptr);
         node.setProperty("drive", item.pedal->drive.load(), nullptr);
         if (item.type == Type::overdrive)
             node.setProperty("tone", item.pedal->tone.load(), nullptr);
@@ -422,14 +425,25 @@ Rack::Slot Rack::decode(const juce::ValueTree& node)
         item.compressor->levelDb = bounded("level", -60, 12);
         slot.entry = { block->getInstanceId(), std::move(block) };
     }
-    else if (node.hasType("Overdrive") || node.hasType("Distortion"))
+    else if (node.hasType("Fuzz") || node.hasType("Overdrive") || node.hasType("Distortion"))
     {
-        item.type = node.hasType("Distortion") ? Type::distortion : Type::overdrive;
         std::unique_ptr<DriveBlock> block;
-        if (item.type == Type::distortion)
+        if (node.hasType("Fuzz"))
+        {
+            item.type = Type::fuzz;
+            block = std::make_unique<FuzzBlock>();
+            block->controls->buffered = static_cast<bool>(node["buffered"]);
+        }
+        else if (node.hasType("Distortion"))
+        {
+            item.type = Type::distortion;
             block = std::make_unique<DistortionBlock>();
+        }
         else
+        {
+            item.type = Type::overdrive;
             block = std::make_unique<OverdriveBlock>();
+        }
         item.pedal = block->controls;
         if (node.hasProperty("drive")) item.pedal->drive = bounded("drive", 0, 100);
         if (item.type == Type::overdrive && node.hasProperty("tone"))
@@ -475,7 +489,8 @@ bool Rack::validState(const juce::ValueTree& tree)
     {
         const auto key = node["id"].toString();
         const auto path = node["path"].toString();
-        const bool pedal = node.hasType("Reverb") ||
+        const bool pedal = node.hasType("Fuzz") ||
+                           node.hasType("Reverb") ||
                            node.hasType("AnalogDelay") || node.hasType("GraphicEQ")
                         || node.hasType("Compressor") || node.hasType("Overdrive") || node.hasType("Distortion");
         if ((!pedal && !node.hasType("NAM") && !node.hasType("IR")) || key.isEmpty()
