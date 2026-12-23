@@ -97,6 +97,11 @@ Rack::Key Rack::add(Type type, bool front)
         return {};
     juce::ValueTree node(nodeName(type));
     node.setProperty("id", juce::Uuid().toString(), nullptr);
+    if (type == Type::ir)
+    {
+        node.setProperty("low", IRControls::defaultLowCut, nullptr);
+        node.setProperty("high", IRControls::defaultHighCut, nullptr);
+    }
     const auto inserted = slots.insert(front ? slots.begin() : slots.end(), decode(node));
     dirty = dirty || type != Type::nam;
     publish();

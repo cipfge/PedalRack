@@ -80,6 +80,8 @@ public:
         transparency();
         dynamics();
         dualRouting();
+        emptyMonoRack();
+        gateControls();
         pedals();
         compression();
         editing();
@@ -191,6 +193,58 @@ private:
         // Sustain 2 sets a -4 dB threshold. At 4:1 the restored +6 dB level gives +3 dB net.
         expectWithinAbsoluteError(rows[0].compressor->reductionDb.load(), 3.0f, 0.01f);
         expectWithinAbsoluteError(audio.getSample(0, 1023), juce::Decibels::decibelsToGain(3.0f), 0.001f);
+    }
+
+    void gateControls()
+    {
+        beginTest("Gate controls follow the gate parameter without disabling input gain");
+        PluginProcessor processor;
+        PluginEditor editor(processor, PluginEditor::Theme::classic);
+        auto* view = editor.getChildComponent(0);
+        const auto check = [&](bool on)
+        {
+            for (auto id : { "inputGain", "gateThreshold", "gateAttack", "gateRelease", "gateHysteresis" })
+            {
+                auto* control = view->findChildWithID(id);
+                expect(control && control->isEnabled() == (on || juce::String(id) == "inputGain"), id);
+            }
+        };
+        check(false);
+        auto* gate = processor.parameters.getParameter("gateEnabled");
+        gate->setValueNotifyingHost(1.0f);
+        check(true);
+        gate->setValueNotifyingHost(0.0f);
+        check(false);
+    }
+
+    void emptyMonoRack()
+    {
+        beginTest("Removing the last mono block leaves no clickable NAM or IR placeholders");
+        for (auto style : { PluginEditor::Theme::classic, PluginEditor::Theme::minimalistic })
+        {
+            PluginProcessor processor;
+            processor.parameters.getParameter("monoInput")->setValueNotifyingHost(1);
+            processor.prepareToPlay(48000, 64);
+            for (auto type : { Rack::Type::overdrive, Rack::Type::nam, Rack::Type::ir })
+                processor.rack.add(type);
+            PluginEditor editor(processor, style);
+            auto* view = editor.getChildComponent(0);
+            for (auto* child : view->getChildren())
+                if (auto* button = dynamic_cast<juce::TextButton*>(child);
+                    button && button->getButtonText() == "Remove")
+                    for (int i = 0; i < 3; ++i)
+                        button->onClick();
+            expect(processor.rack.items().empty());
+            for (float x : { 405.0f, 715.0f })
+            {
+                const juce::Point<float> pos { x, 174.0f };
+                const juce::MouseEvent click(juce::Desktop::getInstance().getMainMouseSource(),
+                    pos, juce::ModifierKeys::leftButtonModifier, 0, 0, 0, 0, 0, view, view, {}, pos, {}, 1, false);
+                view->mouseDown(click);
+                view->mouseUp(click);
+                expect(processor.rack.items().empty());
+            }
+        }
     }
 
     void dualRouting()

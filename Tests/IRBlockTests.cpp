@@ -71,6 +71,19 @@ public:
         replacement(mono.getFile());
         filters(mono.getFile());
         dualChain(mono.getFile());
+        beginTest("New cabinet defaults and recall of disabled filters");
+        {
+            PluginProcessor processor;
+            auto& rack = processor.rack;
+            rack.add(Rack::Type::ir);
+            auto ir = rack.items().front().ir;
+            expect(ir->lowCut == 60 && ir->highCut == 12000);
+            ir->lowCut = 0;
+            ir->highCut = 0;
+            expect(rack.restore(rack.save()));
+            ir = rack.items().front().ir;
+            expect(ir->lowCut == 0 && ir->highCut == 0);
+        }
         chain(mono.getFile());
         persistence(mono.getFile());
     }
@@ -436,6 +449,9 @@ private:
         {
             expect(processor.rack.add(Rack::Type::ir).isNotEmpty());
             auto controls = processor.rack.items().back().ir;
+            // This test checks raw convolution gain using a DC signal.
+            controls->lowCut = 0;
+            controls->highCut = 0;
             controls->load(mono);
             expect(waitForWorker(*controls));
             run();

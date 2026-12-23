@@ -6,6 +6,7 @@
 
 struct IRControls
 {
+    static constexpr float defaultLowCut = 60.0f, defaultHighCut = 12000.0f;
     std::atomic<float> gainDb { 0 }, lowCut { 0 }, highCut { 0 };
 
     struct State

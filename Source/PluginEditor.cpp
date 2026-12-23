@@ -84,7 +84,7 @@ private:
             return { front ? 158 : 713, lower ? 232 : 102, 43, 43 };
         return { front ? 130 : 926, 142, 64, 64 };
     }
-    int tileCount() const { return rows.empty() ? 2 : std::min(4, static_cast<int>(rows.size())); }
+    int tileCount() const { return std::min(4, static_cast<int>(rows.size())); }
     void drawMeters(Graphics&, int, bool);
     void drawChain(Graphics&);
     void drawPanel(Graphics&);
@@ -260,6 +260,7 @@ PluginEditor::View::View(PluginProcessor& p, Theme style)
     for (size_t i = 0; i < ids.size(); ++i)
     {
         auto& slider = sliders[i];
+        slider.setComponentID(ids[i]);
         addAndMakeVisible(slider);
         knob(slider);
         const auto* param = owner.parameters.getParameter(ids[i]);
@@ -267,13 +268,25 @@ PluginEditor::View::View(PluginProcessor& p, Theme style)
         slider.setBounds(i == 5 ? 480 : 48 + static_cast<int>(i) * 216, 444, 160, 181);
         attachments[i] = std::make_unique<State::SliderAttachment>(owner.parameters, ids[i], slider);
     }
+    gate.onStateChange = [this]
+    {
+        const bool on = gate.getToggleState();
+        for (size_t i = 1; i <= 4; ++i)
+        {
+            sliders[i].setEnabled(on);
+            sliders[i].setAlpha(on ? 1.0f : 0.4f);
+        }
+        repaint(238, 405, 865, 36);
+    };
+    gate.onStateChange();
     for (size_t i = 0; i < irSliders.size(); ++i)
     {
         auto& slider = irSliders[i];
         addAndMakeVisible(slider);
         knob(slider);
         slider.setBounds(i == 0 ? 923 : i == 1 ? 583 : 753, 444, 148, 181);
-        slider.setDoubleClickReturnValue(true, 0);
+        constexpr std::array defaults { 0.0f, IRControls::defaultLowCut, IRControls::defaultHighCut };
+        slider.setDoubleClickReturnValue(true, defaults[i]);
         if (i == 0)
         {
             slider.setRange(-60, 24, 0.1);
@@ -765,11 +778,11 @@ void PluginEditor::View::drawChain(Graphics& g)
     {
         const auto box = tile(i);
         const auto cx = box.getCentreX();
-        const auto* item = rows.empty() ? nullptr : &rows[static_cast<size_t>(i)];
-        const bool cab = item ? item->ir != nullptr : i == 1;
-        const bool active = item && item->key == selected;
-        const bool isPedal = item && (item->pedal || item->compressor);
-        const String label = isPedal ? pedalName(item->type) : cab ? "IR" : "NAM";
+        const auto& item = rows[static_cast<size_t>(i)];
+        const bool cab = item.ir != nullptr;
+        const bool active = item.key == selected;
+        const bool isPedal = item.pedal || item.compressor;
+        const String label = isPedal ? pedalName(item.type) : cab ? "IR" : "NAM";
         if (look.minimal)
         {
             const auto colour = active || drop == i ? look.accent() : RackLook::muted;
@@ -778,14 +791,13 @@ void PluginEditor::View::drawChain(Graphics& g)
             g.setColour(colour);
             g.drawRoundedRectangle(box.toFloat(), 7, active || drop == i ? 2.0f : 1.0f);
             const auto icon = box.reduced(16, 0).withTrimmedTop(32).withTrimmedBottom(39);
-            const auto ink = item && item->bypass ? RackLook::line : colour;
+            const auto ink = item.bypass ? RackLook::line : colour;
             if (isPedal)
-                look.drawPedal(g, icon, pedalArt(item->type), ink, item->bypass);
+                look.drawPedal(g, icon, pedalArt(item.type), ink, item.bypass);
             else
                 RackLook::drawModule(g, icon, cab, ink);
             text(g, label, box.withTrimmedTop(144), 20);
-            if (item)
-                look.power(g, powerBox(i).getCentre().toFloat(), !item->bypass);
+            look.power(g, powerBox(i).getCentre().toFloat(), !item.bypass);
         }
         else
         {
@@ -797,32 +809,25 @@ void PluginEditor::View::drawChain(Graphics& g)
                 g.setColour(look.accent());
                 g.drawRoundedRectangle(art.toFloat(), 10, 2.5f);
             }
-            g.setOpacity(item && item->bypass ? 0.32f : 1.0f);
+            g.setOpacity(item.bypass ? 0.32f : 1.0f);
             if (isPedal)
-                look.drawPedal(g, art.reduced(8), pedalArt(item->type), Colours::white, item->bypass);
+                look.drawPedal(g, art.reduced(8), pedalArt(item.type), Colours::white, item.bypass);
             else
                 g.drawImageWithin(cab ? cabinet : amp, cx - art.getWidth()/2 + 5, 84, art.getWidth()-10, 171,
                               RectanglePlacement::centred);
             g.setOpacity(1);
-            if (item)
-            {
-                const auto power = powerBox(i);
-                g.setColour(Colour(0xff101417));
-                g.fillRoundedRectangle(power.toFloat(), 6);
-                g.setColour(item->bypass ? RackLook::line : look.accent());
-                g.drawRoundedRectangle(power.toFloat(), 6, 1.4f);
-                look.power(g, power.getCentre().toFloat(), !item->bypass);
-            }
-            text(g, label, { cx-78, 265, 156, 25 }, 21,
-                 active || !item ? look.accent() : Colours::white);
+            const auto power = powerBox(i);
+            g.setColour(Colour(0xff101417));
+            g.fillRoundedRectangle(power.toFloat(), 6);
+            g.setColour(item.bypass ? RackLook::line : look.accent());
+            g.drawRoundedRectangle(power.toFloat(), 6, 1.4f);
+            look.power(g, power.getCentre().toFloat(), !item.bypass);
+            text(g, label, { cx-78, 265, 156, 25 }, 21, active ? look.accent() : Colours::white);
         }
-        if (item)
-        {
-            auto sub = item->file.getFileNameWithoutExtension();
-            if (item->a2)
-                sub = (item->lite ? "Lite / " : "Full / ") + sub;
-            text(g, item->loading ? "Loading..." : sub, box.withY(look.minimal ? 271 : 291).withHeight(19), 14, RackLook::muted);
-        }
+        auto sub = item.file.getFileNameWithoutExtension();
+        if (item.a2)
+            sub = (item.lite ? "Lite / " : "Full / ") + sub;
+        text(g, item.loading ? "Loading..." : sub, box.withY(look.minimal ? 271 : 291).withHeight(19), 14, RackLook::muted);
     }
 }
 
@@ -849,7 +854,8 @@ void PluginEditor::View::drawPanel(Graphics& g)
         constexpr std::array names { "Input Gain", "Threshold", "Attack", "Release", "Hysteresis", "Output Gain" };
         for (size_t i = 0; i < sliders.size(); ++i)
             if (sliders[i].isVisible())
-                text(g, names[i], sliders[i].getBounds().withY(405).withHeight(36), 19);
+                text(g, names[i], sliders[i].getBounds().withY(405).withHeight(36), 19,
+                     Colours::white.withAlpha(sliders[i].getAlpha()));
         if (input)
         {
             g.setColour(RackLook::line);
@@ -1033,8 +1039,6 @@ void PluginEditor::View::mouseDown(const MouseEvent& e)
     const auto i = slotAt(e.getPosition());
     if (i < 0)
         return;
-    if (rows.empty() && i < 2)
-        return add(i == 0 ? Rack::Type::nam : Rack::Type::ir);
     const auto item = rows[static_cast<size_t>(i)];
     const bool power = powerBox(i).contains(e.getPosition());
     select(item.key);
