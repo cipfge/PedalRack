@@ -6,6 +6,7 @@
 #include "../DSP/CompressorBlock.h"
 #include "../DSP/GraphicEQBlock.h"
 #include "../DSP/AnalogDelayBlock.h"
+#include "../DSP/ChorusBlock.h"
 #include "../DSP/FuzzBlock.h"
 #include "../DSP/ReverbBlock.h"
 #include "../DSP/DriveBlock.h"
@@ -16,7 +17,7 @@
 class Rack
 {
 public:
-    enum class Type { nam, ir, overdrive, distortion, compressor, eq, reverb, fuzz, delay };
+    enum class Type { nam, ir, overdrive, distortion, compressor, eq, reverb, fuzz, chorus, delay };
     using Key = juce::String;
     struct Item
     {
@@ -32,7 +33,8 @@ public:
         std::shared_ptr<EQControls> eq;
         std::shared_ptr<DelayControls> delay;
         std::shared_ptr<ReverbControls> reverb;
-        bool isPedal() const { return pedal || compressor || eq || reverb || delay; }
+        std::shared_ptr<ChorusControls> chorus;
+        bool isPedal() const { return pedal || compressor || eq || reverb || chorus || delay; }
     };
 
     explicit Rack(AudioEngine&, NamCalibration = {}, bool secondLane = false);

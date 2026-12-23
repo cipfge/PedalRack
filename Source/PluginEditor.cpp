@@ -28,6 +28,7 @@ String pedalName(Rack::Type type)
 {
     if (type == Rack::Type::reverb) return "Reverb";
     if (type == Rack::Type::fuzz) return "Fuzz";
+    if (type == Rack::Type::chorus) return "Chorus";
     if (type == Rack::Type::delay) return "Analog Delay";
     if (type == Rack::Type::eq) return "Graphic EQ";
     if (type == Rack::Type::compressor) return "Compressor";
@@ -38,6 +39,7 @@ RackLook::PedalArt pedalArt(Rack::Type type)
 {
     if (type == Rack::Type::reverb) return { "VERB", Colour(0xff454d64), 3 };
     if (type == Rack::Type::fuzz) return { "FUZZ", Colour(0xff188e97), 2 };
+    if (type == Rack::Type::chorus) return { "CHORUS", Colour(0xff387db3), 2 };
     if (type == Rack::Type::delay) return { "DELAY", Colour(0xff19744b), 3 };
     if (type == Rack::Type::eq) return { "EQ", Colour(0xff63748c), 0 };
     if (type == Rack::Type::compressor) return { "COMP", Colour(0xffcf3039), 2 };
@@ -127,6 +129,7 @@ private:
     std::shared_ptr<IRControls> ir;
     std::shared_ptr<DriveControls> pedal;
     std::shared_ptr<CompressorControls> compressor;
+    std::shared_ptr<ChorusControls> chorus;
     std::shared_ptr<ReverbControls> reverb;
     ComboBox reverbMode;
     std::shared_ptr<DelayControls> delay;
@@ -413,10 +416,12 @@ PluginEditor::View::View(PluginProcessor& p, Theme style)
         slider.setDoubleClickReturnValue(true, 5.0);
         slider.onValueChange = [this, i]
         {
-            if (!pedal && !compressor && !reverb)
+            if (!pedal && !compressor && !reverb && !chorus)
                 return;
             const auto v = static_cast<float>(pedalSliders[i].getValue());
-            if (reverb)
+            if (chorus)
+                (i == 2 ? chorus->rate : chorus->depth) = v;
+            else if (reverb)
                 (i == 0 ? reverb->level : i == 1 ? reverb->tone : reverb->time) = v;
             else if (i == 2)
             {
@@ -595,6 +600,7 @@ void PluginEditor::View::refresh()
     ir = row ? row->ir : nullptr;
     pedal = row ? row->pedal : nullptr;
     compressor = row ? row->compressor : nullptr;
+    chorus = row ? row->chorus : nullptr;
     reverb = row ? row->reverb : nullptr;
     reverbMode.setVisible(reverb != nullptr);
     if (reverb)
@@ -622,7 +628,8 @@ void PluginEditor::View::refresh()
             slider.setValue(eq->db[n].load(), dontSendNotification);
         }
     }
-    pedalSliders[0].setDoubleClickReturnValue(true, reverb ? 3.0 : compressor ? 5.0 : 3.5);
+    pedalSliders[0].setDoubleClickReturnValue(true, reverb ? 3.0 : (compressor || chorus) ? 5.0 : 3.5);
+    pedalSliders[2].setDoubleClickReturnValue(true, chorus ? 4.0 : 5.0);
     const bool nam = row && row->type == Rack::Type::nam;
     calibrate.setVisible(nam);
     const bool hasCalibration = nam && (row->levels.input || row->levels.output);
@@ -632,18 +639,20 @@ void PluginEditor::View::refresh()
     const bool fuzz = row && row->type == Rack::Type::fuzz;
     fuzzBuffer.setVisible(fuzz);
     fuzzBuffer.setToggleState(fuzz && pedal->buffered.load(), dontSendNotification);
-    const bool twoKnobs = fuzz || compressor || (row && row->type == Rack::Type::distortion);
+    const bool twoKnobs = chorus || fuzz || compressor || (row && row->type == Rack::Type::distortion);
     for (size_t n = 0; n < pedalSliders.size(); ++n)
     {
         auto& slider = pedalSliders[n];
-        slider.setVisible((pedal || compressor || reverb) && !(twoKnobs && n == 1));
+        slider.setVisible((pedal || compressor || chorus || reverb) && !(twoKnobs && n == 1));
         if (!slider.isVisible())
             continue;
         const int x = twoKnobs ? (n == 2 ? 447 : 797) : 400 + static_cast<int>(n) * 233;
         slider.setBounds(x, 444, 170, 181);
         if (slider.isMouseButtonDown())
             continue;
-        if (reverb)
+        if (chorus)
+            slider.setValue((n == 2 ? chorus->rate : chorus->depth).load(), dontSendNotification);
+        else if (reverb)
             slider.setValue((n == 0 ? reverb->level : n == 1 ? reverb->tone : reverb->time).load(), dontSendNotification);
         else if (n == 2)
         {
@@ -1024,7 +1033,7 @@ void PluginEditor::View::drawPanel(Graphics& g)
         g.drawVerticalLine(961, 405, 628);
         return;
     }
-    if (pedal || compressor || reverb || delay)
+    if (pedal || compressor || chorus || reverb || delay)
     {
         const auto& row = rows[static_cast<size_t>(index())];
         text(g, pedalName(row.type).toUpperCase(), { 102, 335, 388, 52 }, 24, Colours::white, Justification::centredLeft);
@@ -1049,9 +1058,16 @@ void PluginEditor::View::drawPanel(Graphics& g)
                 text(g, labels[i], delaySliders[i].getBounds().withY(405).withHeight(36), 20);
             return;
         }
-        const bool distortion = row.type == Rack::Type::distortion;
-        const std::array names { row.type == Rack::Type::fuzz ? "Fuzz" : reverb ? "E.Level" : compressor ? "Sensitivity" : distortion ? "Distortion" : "Drive",
-                                 "Tone", row.type == Rack::Type::fuzz ? "Volume" : reverb ? "Time" : (compressor || distortion) ? "Output" : "Level" };
+        std::array names { "Drive", "Tone", "Level" };
+        switch (row.type)
+        {
+            case Rack::Type::chorus:     names = { "Depth", "", "Rate" }; break;
+            case Rack::Type::fuzz:       names = { "Fuzz", "", "Volume" }; break;
+            case Rack::Type::reverb:     names = { "E.Level", "Tone", "Time" }; break;
+            case Rack::Type::compressor: names = { "Sensitivity", "", "Output" }; break;
+            case Rack::Type::distortion: names = { "Distortion", "", "Output" }; break;
+            default: break;
+        }
         for (size_t i = 0; i < pedalSliders.size(); ++i)
             if (pedalSliders[i].isVisible())
                 text(g, names[i], pedalSliders[i].getBounds().withY(405).withHeight(36), 20);
@@ -1146,6 +1162,7 @@ void PluginEditor::View::showMenu(bool adding, bool front)
         menu.addItem(9, "Distortion");
         menu.addItem(11, "Graphic EQ");
         menu.addItem(12, "Analog Delay");
+        menu.addItem(15, "Chorus");
         menu.addItem(14, "Fuzz");
         menu.addItem(13, "Reverb");
     }
@@ -1170,6 +1187,7 @@ void PluginEditor::View::showMenu(bool adding, bool front)
                 case 2: safe->add(Rack::Type::ir, front); break;
                 case 13: safe->add(Rack::Type::reverb, front); break;
                 case 14: safe->add(Rack::Type::fuzz, front); break;
+                case 15: safe->add(Rack::Type::chorus, front); break;
                 case 12: safe->add(Rack::Type::delay, front); break;
                 case 11: safe->add(Rack::Type::eq, front); break;
                 case 10: safe->add(Rack::Type::compressor, front); break;

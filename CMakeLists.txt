@@ -59,6 +59,8 @@ target_sources(PedalRack PRIVATE
     Source/DSP/ReverbBlock.cpp
     Source/DSP/FuzzBlock.h
     Source/DSP/FuzzBlock.cpp
+    Source/DSP/ChorusBlock.h
+    Source/DSP/ChorusBlock.cpp
     Source/DSP/AnalogDelayBlock.h
     Source/DSP/AnalogDelayBlock.cpp
     Source/DSP/GraphicEQBlock.h

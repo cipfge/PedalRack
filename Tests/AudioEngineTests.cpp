@@ -90,6 +90,7 @@ public:
         graphicEQ();
         reverb();
         fuzz();
+        chorus();
         analogDelay();
         editing();
         concurrentEdits();
@@ -171,6 +172,49 @@ private:
         const auto rows = rack.items();
         expect(rows.size() == 2 && !rows.front().pedal->buffered && rows.back().pedal->buffered
                && rows.back().pedal->drive == 83 && rows.back().type == Rack::Type::fuzz);
+    }
+
+    void chorus()
+    {
+        beginTest("Chorus modulation, isolation and bypass across sample rates");
+        for (const int rate : { 44100, 48000, 88200, 96000 })
+        {
+            ChorusBlock block;
+            block.prepare({ static_cast<double>(rate), 257, 2 });
+            Buffer audio(2, 257);
+            float difference = 0;
+            for (int i = 0; i < 128; ++i)
+            {
+                audio.clear();
+                for (int n = 0; n < 257; ++n)
+                    audio.setSample(0, n, 0.1f * static_cast<float>(std::sin(
+                        juce::MathConstants<double>::twoPi * 440 * (257 * i + n) / rate)));
+                block.process(ProcessingBlock::Audio(audio));
+                expect(audio.getMagnitude(1, 0, 257) == 0);
+                if (i > 8)
+                    difference = std::max(difference, std::abs(audio.getRMSLevel(0, 0, 257) - 0.07f));
+            }
+            expect(difference > 0.015f && block.latencySamples() == 0);
+            block.setBypassed(true);
+            for (int i = 0; i < 10; ++i)
+            {
+                fill(audio, 0.25f);
+                block.process(ProcessingBlock::Audio(audio));
+            }
+            expect(audio.getSample(0, 256) == 0.25f);
+        }
+        PluginProcessor processor;
+        auto& rack = processor.rack;
+        const auto key = rack.add(Rack::Type::chorus);
+        auto settings = rack.items().front().chorus;
+        settings->rate = 9;
+        settings->depth = 8;
+        rack.duplicate(key);
+        settings->rate = 1;
+        expect(rack.restore(rack.save()));
+        const auto rows = rack.items();
+        expect(rows.size() == 2 && rows.front().chorus->rate == 1 && rows.back().chorus->rate == 9
+               && rows.back().chorus->depth == 8);
     }
 
     void analogDelay()
@@ -1084,7 +1128,7 @@ int main(int argc, char** argv)
         if (output.createDirectory().failed())
             return 1;
         processor.parameters.getParameter("monoInput")->setValueNotifyingHost(1);
-        for (const auto* panel : { "input", "nam", "ir", "od", "dist", "comp", "eq", "reverb", "fuzz", "delay", "dual" })
+        for (const auto* panel : { "input", "nam", "ir", "od", "dist", "comp", "eq", "reverb", "fuzz", "chorus", "delay", "dual" })
         {
             if (std::string_view(panel) == "nam")
                 processor.rack.add(Rack::Type::nam);
@@ -1108,6 +1152,8 @@ int main(int argc, char** argv)
                 processor.rack.add(Rack::Type::reverb);
             if (std::string_view(panel) == "fuzz")
                 processor.rack.add(Rack::Type::fuzz);
+            if (std::string_view(panel) == "chorus")
+                processor.rack.add(Rack::Type::chorus);
             if (std::string_view(panel) == "delay")
                 processor.rack.add(Rack::Type::delay);
             if (std::string_view(panel) == "dual")

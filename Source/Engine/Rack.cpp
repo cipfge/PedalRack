@@ -13,6 +13,7 @@ const char* nodeName(Rack::Type type)
         case Rack::Type::overdrive: return "Overdrive";
         case Rack::Type::reverb: return "Reverb";
         case Rack::Type::fuzz: return "Fuzz";
+        case Rack::Type::chorus: return "Chorus";
         case Rack::Type::delay: return "AnalogDelay";
         case Rack::Type::eq: return "GraphicEQ";
         case Rack::Type::compressor: return "Compressor";
@@ -320,7 +321,12 @@ juce::ValueTree Rack::encode(const Slot& slot)
     juce::ValueTree node(nodeName(item.type));
     node.setProperty("id", item.key, nullptr);
     node.setProperty("bypass", item.bypass, nullptr);
-    if (item.reverb)
+    if (item.chorus)
+    {
+        node.setProperty("rate", item.chorus->rate.load(), nullptr);
+        node.setProperty("depth", item.chorus->depth.load(), nullptr);
+    }
+    else if (item.reverb)
     {
         node.setProperty("mode", item.reverb->mode.load(), nullptr);
         node.setProperty("level", item.reverb->level.load(), nullptr);
@@ -384,7 +390,16 @@ Rack::Slot Rack::decode(const juce::ValueTree& node)
         const float value = static_cast<float>(node[property]);
         return std::isfinite(value) ? std::clamp(value, low, high) : 0.0f;
     };
-    if (node.hasType("Reverb"))
+    if (node.hasType("Chorus"))
+    {
+        item.type = Type::chorus;
+        auto block = std::make_unique<ChorusBlock>();
+        item.chorus = block->controls;
+        if (node.hasProperty("rate")) item.chorus->rate = bounded("rate", 0, 10);
+        if (node.hasProperty("depth")) item.chorus->depth = bounded("depth", 0, 10);
+        slot.entry = { block->getInstanceId(), std::move(block) };
+    }
+    else if (node.hasType("Reverb"))
     {
         item.type = Type::reverb;
         auto block = std::make_unique<ReverbBlock>();
@@ -489,9 +504,8 @@ bool Rack::validState(const juce::ValueTree& tree)
     {
         const auto key = node["id"].toString();
         const auto path = node["path"].toString();
-        const bool pedal = node.hasType("Fuzz") ||
-                           node.hasType("Reverb") ||
-                           node.hasType("AnalogDelay") || node.hasType("GraphicEQ")
+        const bool pedal = node.hasType("Chorus") || node.hasType("Fuzz") || node.hasType("Reverb")
+                        || node.hasType("AnalogDelay") || node.hasType("GraphicEQ")
                         || node.hasType("Compressor") || node.hasType("Overdrive") || node.hasType("Distortion");
         if ((!pedal && !node.hasType("NAM") && !node.hasType("IR")) || key.isEmpty()
             || (pedal && path.isNotEmpty())
