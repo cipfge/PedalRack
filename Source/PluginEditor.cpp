@@ -26,12 +26,14 @@ File themeFile()
 
 String pedalName(Rack::Type type)
 {
+    if (type == Rack::Type::eq) return "Graphic EQ";
     if (type == Rack::Type::compressor) return "Compressor";
     return type == Rack::Type::distortion ? "Distortion" : "Overdrive";
 }
 
 RackLook::PedalArt pedalArt(Rack::Type type)
 {
+    if (type == Rack::Type::eq) return { "EQ", Colour(0xff63748c), 0 };
     if (type == Rack::Type::compressor) return { "COMP", Colour(0xffcf3039), 2 };
     if (type == Rack::Type::distortion) return { "DIST", Colour(0xffe4ae24), 2 };
     return { "OD", Colour(0xff199865) };
@@ -119,6 +121,8 @@ private:
     std::shared_ptr<IRControls> ir;
     std::shared_ptr<DriveControls> pedal;
     std::shared_ptr<CompressorControls> compressor;
+    std::shared_ptr<EQControls> eq;
+    std::array<Slider, EQControls::keys.size()> eqSliders;
     std::array<Slider, 3> pedalSliders;
     ToggleButton calibrate { "NAM calibration" };
     Slider interfaceInput;
@@ -244,7 +248,7 @@ PluginEditor::View::View(PluginProcessor& p, Theme style)
     };
     load.onClick = [this]
     {
-        if (pedal || compressor)
+        if (!load.isVisible())
             return;
         chooser = std::make_unique<FileChooser>(ir ? "Choose an impulse response" : "Choose a NAM model",
                                                 File(), ir ? "*.wav" : "*.nam");
@@ -312,6 +316,25 @@ PluginEditor::View::View(PluginProcessor& p, Theme style)
             if (i == 1) params.lowCut = v < 20 ? 0.0f : v;
             if (i == 2) params.highCut = v < 1000 ? 0.0f : v;
             changed();
+        };
+    }
+    for (size_t i = 0; i < eqSliders.size(); ++i)
+    {
+        auto& slider = eqSliders[i];
+        addChildComponent(slider);
+        slider.setSliderStyle(Slider::LinearVertical);
+        slider.setRange(-15, 15, 0.1);
+        slider.setDoubleClickReturnValue(true, 0);
+        slider.setTextBoxStyle(Slider::TextBoxBelow, false, 84, 26);
+        slider.setTextValueSuffix(" dB");
+        slider.setBounds(198 + 108 * static_cast<int>(i) + (i == 7 ? 30 : 0), 435, 92, 192);
+        slider.onValueChange = [this, i]
+        {
+            if (eq)
+            {
+                eq->db[i] = static_cast<float>(eqSliders[i].getValue());
+                changed();
+            }
         };
     }
     for (size_t i = 0; i < pedalSliders.size(); ++i)
@@ -504,6 +527,18 @@ void PluginEditor::View::refresh()
     ir = row ? row->ir : nullptr;
     pedal = row ? row->pedal : nullptr;
     compressor = row ? row->compressor : nullptr;
+    eq = row ? row->eq : nullptr;
+    for (size_t n = 0; n < eqSliders.size(); ++n)
+    {
+        auto& slider = eqSliders[n];
+        slider.setVisible(eq != nullptr);
+        if (eq && !slider.isMouseButtonDown())
+        {
+            slider.setColour(Slider::thumbColourId, look.accent());
+            slider.setColour(Slider::trackColourId, look.accent().withAlpha(0.55f));
+            slider.setValue(eq->db[n].load(), dontSendNotification);
+        }
+    }
     pedalSliders[0].setDoubleClickReturnValue(true, compressor ? 5.0 : 3.5);
     const bool nam = row && row->type == Rack::Type::nam;
     calibrate.setVisible(nam);
@@ -560,9 +595,9 @@ void PluginEditor::View::refresh()
             slider.setValue(n == 0 ? ir->gainDb.load() : n == 1 ? ir->lowCut.load() : ir->highCut.load(),
                             dontSendNotification);
     }
-    load.setVisible(row && !pedal && !compressor);
-    info.setVisible(row && !pedal && !compressor);
-    if (row && !pedal && !compressor)
+    load.setVisible(row && !row->isPedal());
+    info.setVisible(row && !row->isPedal());
+    if (row && !row->isPedal())
     {
         const auto filename = row->file.getFileName();
         load.setBounds(ir ? 270 : 280, 453, ir ? 270 : 285, 44);
@@ -713,7 +748,7 @@ void PluginEditor::View::drawDual(Graphics& g)
             g.setColour(active ? accent : RackLook::line);
             g.drawRoundedRectangle(box.toFloat(), 7, active ? 2.0f : 1.0f);
             const auto icon = box.withSizeKeepingCentre(83, 54).translated(-7, -18);
-            const bool stomp = item.pedal || item.compressor;
+            const bool stomp = item.isPedal();
             const auto colour = item.bypass ? RackLook::line : ink;
             if (stomp)
                 look.drawPedal(g, icon, pedalArt(item.type), colour, item.bypass);
@@ -785,7 +820,7 @@ void PluginEditor::View::drawChain(Graphics& g)
         const auto& item = rows[static_cast<size_t>(i)];
         const bool cab = item.ir != nullptr;
         const bool active = item.key == selected;
-        const bool isPedal = item.pedal || item.compressor;
+        const bool isPedal = item.isPedal();
         const String label = isPedal ? pedalName(item.type) : cab ? "IR" : "NAM";
         if (look.minimal)
         {
@@ -876,6 +911,25 @@ void PluginEditor::View::drawPanel(Graphics& g)
                      db >= 0 ? Colour(0xffff5654) : look.accent());
             }
         }
+        return;
+    }
+    if (eq)
+    {
+        text(g, "GRAPHIC EQ", { 102, 335, 388, 52 }, 24, Colours::white, Justification::centredLeft);
+        look.drawPedal(g, { 36, 419, 112, 184 }, pedalArt(Rack::Type::eq), look.accent(),
+                       rows[static_cast<size_t>(index())].bypass);
+        constexpr std::array labels { "100 Hz", "200 Hz", "400 Hz", "800 Hz", "1.6 kHz", "3.2 kHz", "6.4 kHz", "LEVEL" };
+        for (size_t i = 0; i < labels.size(); ++i)
+            text(g, labels[i], { eqSliders[i].getX(), 405, 92, 28 }, 16, i == 7 ? look.accent() : Colours::white);
+        for (int step = -3; step <= 3; ++step)
+        {
+            const int y = 518 - step * 25;
+            g.setColour(step == 0 ? RackLook::muted : RackLook::line);
+            g.drawHorizontalLine(y, 208, 1060);
+            text(g, (step > 0 ? "+" : String()) + String(step * 5), { 157, y - 10, 48, 20 }, 14, RackLook::muted);
+        }
+        g.setColour(RackLook::line);
+        g.drawVerticalLine(961, 405, 628);
         return;
     }
     if (pedal || compressor)
@@ -991,10 +1045,11 @@ void PluginEditor::View::showMenu(bool adding, bool front)
         menu.addItem(10, "Compressor");
         menu.addItem(8, "Overdrive");
         menu.addItem(9, "Distortion");
+        menu.addItem(11, "Graphic EQ");
     }
     else
     {
-        if (!pedal && !compressor)
+        if (load.isVisible())
             menu.addItem(3, "Load file...");
         menu.addItem(4, "Duplicate", copy.isEnabled());
         menu.addItem(5, "Move left", up.isEnabled());
@@ -1011,6 +1066,7 @@ void PluginEditor::View::showMenu(bool adding, bool front)
             {
                 case 1: safe->add(Rack::Type::nam, front); break;
                 case 2: safe->add(Rack::Type::ir, front); break;
+                case 11: safe->add(Rack::Type::eq, front); break;
                 case 10: safe->add(Rack::Type::compressor, front); break;
                 case 8: safe->add(Rack::Type::overdrive, front); break;
                 case 9: safe->add(Rack::Type::distortion, front); break;
@@ -1062,7 +1118,7 @@ void PluginEditor::View::mouseDown(const MouseEvent& e)
 
 void PluginEditor::View::mouseDoubleClick(const MouseEvent&)
 {
-    if (!pedal && !compressor && dragging.isNotEmpty())
+    if (load.isVisible() && dragging.isNotEmpty())
         load.triggerClick();
 }
 

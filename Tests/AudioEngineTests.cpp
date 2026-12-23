@@ -86,6 +86,7 @@ public:
         gateControls();
         pedals();
         compression();
+        graphicEQ();
         editing();
         concurrentEdits();
         state();
@@ -94,6 +95,59 @@ public:
     }
 
 private:
+    void graphicEQ()
+    {
+        beginTest("Graphic EQ flat response, band centres, level, stereo isolation and bypass");
+        for (const int rate : { 44100, 48000, 88200, 96000 })
+        {
+            const int count = rate / 5;
+            Buffer buffer(2, count);
+            GraphicEQBlock block;
+            block.prepare({ static_cast<double>(rate), static_cast<juce::uint32>(count), 2 });
+            fill(buffer, 0.25f);
+            block.process(ProcessingBlock::Audio(buffer));
+            expect(buffer.getMagnitude(0, count) == 0.25f && block.latencySamples() == 0);
+            block.reset(); // Clear both channels before the left-only isolation test.
+            auto& gains = block.controls->db;
+            gains.back() = -3;
+            for (size_t i = 0; i < EQControls::frequencies.size(); ++i)
+            {
+                for (const float gain : { -15.0f, 15.0f })
+                {
+                    gains[i] = gain;
+                    buffer.clear();
+                    for (int n = 0; n < count; ++n)
+                        buffer.setSample(0, n, 0.1f * static_cast<float>(std::sin(
+                            juce::MathConstants<double>::twoPi * EQControls::frequencies[i] * n / rate)));
+                    const float rms = buffer.getRMSLevel(0, count / 2, count / 2);
+                    block.process(ProcessingBlock::Audio(buffer));
+                    const float ratio = buffer.getRMSLevel(0, count / 2, count / 2) / rms;
+                    expectWithinAbsoluteError(juce::Decibels::gainToDecibels(ratio), gain - 3, 0.01f);
+                    expect(buffer.getMagnitude(1, 0, count) == 0);
+                }
+                gains[i] = 0;
+            }
+            block.setBypassed(true);
+            fill(buffer, 0.25f);
+            block.process(ProcessingBlock::Audio(buffer));
+            expect(buffer.getSample(0, count - 1) == 0.25f);
+        }
+
+        beginTest("Graphic EQ independent copies and state recall");
+        PluginProcessor processor;
+        auto& rack = processor.rack;
+        const auto key = rack.add(Rack::Type::eq);
+        auto controls = rack.items().front().eq;
+        controls->db[3] = 8;
+        controls->db.back() = -5;
+        rack.duplicate(key);
+        controls->db[3] = -2;
+        expect(rack.restore(rack.save()));
+        const auto rows = rack.items();
+        expect(rows.size() == 2 && rows.front().eq->db[3] == -2
+               && rows.back().eq->db[3] == 8 && rows.back().eq->db.back() == -5);
+    }
+
     void transparency()
     {
         beginTest("Unity, channel counts, variable buffers, repeated prepare and reset");
@@ -841,7 +895,7 @@ int main(int argc, char** argv)
         if (output.createDirectory().failed())
             return 1;
         processor.parameters.getParameter("monoInput")->setValueNotifyingHost(1);
-        for (const auto* panel : { "input", "nam", "ir", "od", "dist", "comp", "dual" })
+        for (const auto* panel : { "input", "nam", "ir", "od", "dist", "comp", "eq", "dual" })
         {
             if (std::string_view(panel) == "nam")
                 processor.rack.add(Rack::Type::nam);
@@ -853,6 +907,14 @@ int main(int argc, char** argv)
                 processor.rack.add(Rack::Type::distortion);
             if (std::string_view(panel) == "comp")
                 processor.rack.add(Rack::Type::compressor);
+            if (std::string_view(panel) == "eq")
+            {
+                processor.rack.add(Rack::Type::eq);
+                const auto controls = processor.rack.items().back().eq;
+                constexpr std::array values { 4, 2, -3, -6, -2, 4, 6, -2 };
+                for (size_t i = 0; i < values.size(); ++i)
+                    controls->db[i] = static_cast<float>(values[i]);
+            }
             if (std::string_view(panel) == "dual")
             {
                 processor.parameters.getParameter("monoInput")->setValueNotifyingHost(0);

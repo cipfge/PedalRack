@@ -173,6 +173,18 @@ void RackLook::drawPedal(Graphics& g, Rectangle<int> area, PedalArt art, Colour 
     }
     g.setColour(minimal ? ink : body.brighter());
     g.drawRoundedRectangle(4, 2, 96, 142, 8, 2);
+    if (art.knobs == 0)
+    {
+        constexpr std::array positions { 21, 25, 30, 34, 30, 25, 21, 27 };
+        for (size_t i = 0; i < positions.size(); ++i)
+        {
+            const int x = 15 + static_cast<int>(i) * 10 + (i == 7 ? 4 : 0);
+            g.setColour(Colours::black);
+            g.fillRect(x - 2, 14, 4, 27);
+            g.setColour(ink);
+            g.fillRect(x - 4, positions[i], 8, 4);
+        }
+    }
     for (int i = 0; i < art.knobs; ++i)
     {
         const float x = art.knobs == 2 ? 30.0f + 44.0f * i : 22.0f + 30.0f * i;
