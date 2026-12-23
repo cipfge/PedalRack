@@ -26,6 +26,7 @@ File themeFile()
 
 String pedalName(Rack::Type type)
 {
+    if (type == Rack::Type::delay) return "Analog Delay";
     if (type == Rack::Type::eq) return "Graphic EQ";
     if (type == Rack::Type::compressor) return "Compressor";
     return type == Rack::Type::distortion ? "Distortion" : "Overdrive";
@@ -33,6 +34,7 @@ String pedalName(Rack::Type type)
 
 RackLook::PedalArt pedalArt(Rack::Type type)
 {
+    if (type == Rack::Type::delay) return { "DELAY", Colour(0xff19744b), 3 };
     if (type == Rack::Type::eq) return { "EQ", Colour(0xff63748c), 0 };
     if (type == Rack::Type::compressor) return { "COMP", Colour(0xffcf3039), 2 };
     if (type == Rack::Type::distortion) return { "DIST", Colour(0xffe4ae24), 2 };
@@ -121,6 +123,9 @@ private:
     std::shared_ptr<IRControls> ir;
     std::shared_ptr<DriveControls> pedal;
     std::shared_ptr<CompressorControls> compressor;
+    std::shared_ptr<DelayControls> delay;
+    std::array<Slider, 3> delaySliders;
+    ToggleButton modulation { "MOD" };
     std::shared_ptr<EQControls> eq;
     std::array<Slider, EQControls::keys.size()> eqSliders;
     std::array<Slider, 3> pedalSliders;
@@ -315,6 +320,37 @@ PluginEditor::View::View(PluginProcessor& p, Theme style)
             if (i == 0) params.gainDb = v;
             if (i == 1) params.lowCut = v < 20 ? 0.0f : v;
             if (i == 2) params.highCut = v < 1000 ? 0.0f : v;
+            changed();
+        };
+    }
+    addChildComponent(modulation);
+    modulation.setBounds(112, 586, 128, 40);
+    modulation.onClick = [this]
+    {
+        if (delay)
+            delay->mod = modulation.getToggleState();
+        changed();
+    };
+    for (size_t i = 0; i < delaySliders.size(); ++i)
+    {
+        auto& slider = delaySliders[i];
+        addChildComponent(slider);
+        knob(slider);
+        slider.setBounds(400 + static_cast<int>(i) * 233, 444, 170, 181);
+        if (i == 2)
+        {
+            slider.setRange(20, 600, 1);
+            slider.setTextValueSuffix(" ms");
+        }
+        else
+            slider.setRange(0, 10, 0.1);
+        slider.setDoubleClickReturnValue(true, i == 2 ? 300 : i == 0 ? 4 : 3);
+        slider.onValueChange = [this, i]
+        {
+            if (!delay)
+                return;
+            auto& target = i == 0 ? delay->regen : i == 1 ? delay->mix : delay->timeMs;
+            target = static_cast<float>(delaySliders[i].getValue());
             changed();
         };
     }
@@ -527,6 +563,17 @@ void PluginEditor::View::refresh()
     ir = row ? row->ir : nullptr;
     pedal = row ? row->pedal : nullptr;
     compressor = row ? row->compressor : nullptr;
+    delay = row ? row->delay : nullptr;
+    modulation.setVisible(delay != nullptr);
+    modulation.setToggleState(delay && delay->mod.load(), dontSendNotification);
+    for (size_t n = 0; n < delaySliders.size(); ++n)
+    {
+        auto& slider = delaySliders[n];
+        slider.setVisible(delay != nullptr);
+        if (delay && !slider.isMouseButtonDown())
+            slider.setValue((n == 0 ? delay->regen : n == 1 ? delay->mix : delay->timeMs).load(),
+                            dontSendNotification);
+    }
     eq = row ? row->eq : nullptr;
     for (size_t n = 0; n < eqSliders.size(); ++n)
     {
@@ -932,11 +979,11 @@ void PluginEditor::View::drawPanel(Graphics& g)
         g.drawVerticalLine(961, 405, 628);
         return;
     }
-    if (pedal || compressor)
+    if (pedal || compressor || delay)
     {
         const auto& row = rows[static_cast<size_t>(index())];
         text(g, pedalName(row.type).toUpperCase(), { 102, 335, 388, 52 }, 24, Colours::white, Justification::centredLeft);
-        look.drawPedal(g, { 76, 412, 192, compressor ? 168 : 220 }, pedalArt(row.type), look.accent(), row.bypass);
+        look.drawPedal(g, { 76, 412, 192, (compressor || delay) ? 168 : 220 }, pedalArt(row.type), look.accent(), row.bypass);
         if (compressor)
         {
             const float db = compressor->reductionDb.load();
@@ -950,6 +997,13 @@ void PluginEditor::View::drawPanel(Graphics& g)
         }
         g.setColour(RackLook::line);
         g.drawVerticalLine(338, 415, 627);
+        if (delay)
+        {
+            constexpr std::array labels { "Regen", "Mix", "Delay" };
+            for (size_t i = 0; i < labels.size(); ++i)
+                text(g, labels[i], delaySliders[i].getBounds().withY(405).withHeight(36), 20);
+            return;
+        }
         const bool distortion = row.type == Rack::Type::distortion;
         const std::array names { compressor ? "Sensitivity" : distortion ? "Distortion" : "Drive",
                                  "Tone", (compressor || distortion) ? "Output" : "Level" };
@@ -1046,6 +1100,7 @@ void PluginEditor::View::showMenu(bool adding, bool front)
         menu.addItem(8, "Overdrive");
         menu.addItem(9, "Distortion");
         menu.addItem(11, "Graphic EQ");
+        menu.addItem(12, "Analog Delay");
     }
     else
     {
@@ -1066,6 +1121,7 @@ void PluginEditor::View::showMenu(bool adding, bool front)
             {
                 case 1: safe->add(Rack::Type::nam, front); break;
                 case 2: safe->add(Rack::Type::ir, front); break;
+                case 12: safe->add(Rack::Type::delay, front); break;
                 case 11: safe->add(Rack::Type::eq, front); break;
                 case 10: safe->add(Rack::Type::compressor, front); break;
                 case 8: safe->add(Rack::Type::overdrive, front); break;

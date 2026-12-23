@@ -87,6 +87,7 @@ public:
         pedals();
         compression();
         graphicEQ();
+        analogDelay();
         editing();
         concurrentEdits();
         state();
@@ -95,6 +96,74 @@ public:
     }
 
 private:
+    void analogDelay()
+    {
+        beginTest("Analog delay timing, decaying echoes and channel isolation");
+        for (const int rate : { 44100, 48000, 88200, 96000 })
+            for (const int ms : { 20, 600 })
+            {
+                AnalogDelayBlock block;
+                block.controls->timeMs = static_cast<float>(ms);
+                block.controls->mix = 10;
+                block.controls->regen = 6;
+                block.prepare({ static_cast<double>(rate), 257, 2 });
+                const int gap = rate * ms / 1000;
+                Buffer audio(2, 3 * gap);
+                audio.clear();
+                audio.setSample(0, 0, 0.5f);
+                for (int n = 0; n < 3 * gap; n += 257)
+                    block.process(ProcessingBlock::Audio(audio).getSubBlock(
+                        static_cast<size_t>(n), static_cast<size_t>(std::min(257, 3 * gap - n))));
+                expect(audio.getMagnitude(0, 0, gap) < 1.0e-6f);
+                const auto first = audio.getMagnitude(0, gap, 64);
+                const auto second = audio.getMagnitude(0, 2 * gap, 64);
+                expect(first > second && second > 0.001f);
+                expect(audio.getMagnitude(1, 0, 3 * gap) == 0);
+                expect(block.latencySamples() == 0 && block.tailSeconds() > 0.002 * ms);
+            }
+
+        beginTest("Analog delay modulation, dry mix, bypass and reset");
+        AnalogDelayBlock block;
+        block.controls->timeMs = 300;
+        block.controls->mix = 10;
+        block.controls->mod = true;
+        block.prepare({ 48000, 15000, 1 });
+        Buffer mono(1, 15000);
+        mono.clear();
+        mono.setSample(0, 0, 1);
+        block.process(ProcessingBlock::Audio(mono));
+        expect(mono.getMagnitude(0, 0, 14460) == 0 && mono.getMagnitude(0, 14460, 100) > 0.01f);
+        block.setBypassed(true);
+        fill(mono, 0.25f);
+        block.process(ProcessingBlock::Audio(mono));
+        expect(mono.getSample(0, 14999) == 0.25f);
+        block.setBypassed(false);
+        mono.clear();
+        block.process(ProcessingBlock::Audio(mono));
+        expect(mono.getMagnitude(0, 15000) == 0);
+        block.controls->mix = 0;
+        block.reset();
+        fill(mono, 0.25f);
+        block.process(ProcessingBlock::Audio(mono));
+        expect(mono.getMagnitude(0, 15000) == 0.25f);
+
+        beginTest("Delay rack copy and recall");
+        PluginProcessor processor;
+        auto& rack = processor.rack;
+        const auto key = rack.add(Rack::Type::delay);
+        auto controls = rack.items().front().delay;
+        controls->mod = true;
+        controls->timeMs = 234;
+        controls->regen = 7;
+        controls->mix = 5;
+        rack.duplicate(key);
+        controls->mix = 0;
+        expect(rack.restore(rack.save()));
+        const auto rows = rack.items();
+        expect(rows.size() == 2 && rows.front().delay->mix == 0 && rows.back().delay->mix == 5
+               && rows.back().delay->mod && rows.back().delay->regen == 7 && rows.back().delay->timeMs == 234);
+    }
+
     void graphicEQ()
     {
         beginTest("Graphic EQ flat response, band centres, level, stereo isolation and bypass");
@@ -895,7 +964,7 @@ int main(int argc, char** argv)
         if (output.createDirectory().failed())
             return 1;
         processor.parameters.getParameter("monoInput")->setValueNotifyingHost(1);
-        for (const auto* panel : { "input", "nam", "ir", "od", "dist", "comp", "eq", "dual" })
+        for (const auto* panel : { "input", "nam", "ir", "od", "dist", "comp", "eq", "delay", "dual" })
         {
             if (std::string_view(panel) == "nam")
                 processor.rack.add(Rack::Type::nam);
@@ -915,6 +984,8 @@ int main(int argc, char** argv)
                 for (size_t i = 0; i < values.size(); ++i)
                     controls->db[i] = static_cast<float>(values[i]);
             }
+            if (std::string_view(panel) == "delay")
+                processor.rack.add(Rack::Type::delay);
             if (std::string_view(panel) == "dual")
             {
                 processor.parameters.getParameter("monoInput")->setValueNotifyingHost(0);

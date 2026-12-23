@@ -11,6 +11,7 @@ const char* nodeName(Rack::Type type)
         case Rack::Type::nam: return "NAM";
         case Rack::Type::ir: return "IR";
         case Rack::Type::overdrive: return "Overdrive";
+        case Rack::Type::delay: return "AnalogDelay";
         case Rack::Type::eq: return "GraphicEQ";
         case Rack::Type::compressor: return "Compressor";
         case Rack::Type::distortion: return "Distortion";
@@ -317,7 +318,14 @@ juce::ValueTree Rack::encode(const Slot& slot)
     juce::ValueTree node(nodeName(item.type));
     node.setProperty("id", item.key, nullptr);
     node.setProperty("bypass", item.bypass, nullptr);
-    if (item.eq)
+    if (item.delay)
+    {
+        node.setProperty("regen", item.delay->regen.load(), nullptr);
+        node.setProperty("mix", item.delay->mix.load(), nullptr);
+        node.setProperty("timeMs", item.delay->timeMs.load(), nullptr);
+        node.setProperty("mod", item.delay->mod.load(), nullptr);
+    }
+    else if (item.eq)
     {
         for (size_t i = 0; i < EQControls::keys.size(); ++i)
             node.setProperty(EQControls::keys[i], item.eq->db[i].load(), nullptr);
@@ -365,7 +373,18 @@ Rack::Slot Rack::decode(const juce::ValueTree& node)
         const float value = static_cast<float>(node[property]);
         return std::isfinite(value) ? std::clamp(value, low, high) : 0.0f;
     };
-    if (node.hasType("GraphicEQ"))
+    if (node.hasType("AnalogDelay"))
+    {
+        item.type = Type::delay;
+        auto block = std::make_unique<AnalogDelayBlock>();
+        item.delay = block->controls;
+        if (node.hasProperty("regen")) item.delay->regen = bounded("regen", 0, 10);
+        if (node.hasProperty("mix")) item.delay->mix = bounded("mix", 0, 10);
+        if (node.hasProperty("timeMs")) item.delay->timeMs = std::max(20.0f, bounded("timeMs", 20, 600));
+        item.delay->mod = static_cast<bool>(node["mod"]);
+        slot.entry = { block->getInstanceId(), std::move(block) };
+    }
+    else if (node.hasType("GraphicEQ"))
     {
         item.type = Type::eq;
         auto block = std::make_unique<GraphicEQBlock>();
@@ -437,7 +456,8 @@ bool Rack::validState(const juce::ValueTree& tree)
     {
         const auto key = node["id"].toString();
         const auto path = node["path"].toString();
-        const bool pedal = node.hasType("GraphicEQ") || node.hasType("Compressor") || node.hasType("Overdrive") || node.hasType("Distortion");
+        const bool pedal = node.hasType("AnalogDelay") || node.hasType("GraphicEQ")
+                        || node.hasType("Compressor") || node.hasType("Overdrive") || node.hasType("Distortion");
         if ((!pedal && !node.hasType("NAM") && !node.hasType("IR")) || key.isEmpty()
             || (pedal && path.isNotEmpty())
             || (path.isNotEmpty() && !juce::File::isAbsolutePath(path))
