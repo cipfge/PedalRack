@@ -1,1 +1,39 @@
 # PedalRack
+
+PedalRack is a guitar effects rack for Windows. Run it as a standalone app with ASIO support or load it as a VST3 effect in your DAW.
+
+You can combine Neural Amp Modeler (NAM) captures, cabinet impulse responses and pedals in any order. The built-in effects include a noise gate, compressor, overdrive, distortion, fuzz, seven-band graphic EQ, chorus, analog delay and reverb.
+
+## Getting started
+
+If your guitar is plugged into the left input of your audio interface, leave PedalRack in **Mono (L)**. This is the default and sends your guitar to both outputs.
+
+1. Click **+** and choose **NAM Capture** to load a `.nam` file.
+2. If the capture doesn't already include a cabinet, add **Cabinet IR** after it and load a `.wav` impulse response.
+3. Use **+** at either end of the chain to add pedals. Try overdrive before the amp and reverb after the cabinet.
+
+Select a pedal to adjust its controls or move it along the chain. Click its power button to hear the difference with the pedal bypassed.
+
+Switch to **Stereo** to process the left and right inputs separately. Each lane has its own level, pan, mute and bypass controls. **Copy A to B** gives you the same starting point on both sides.
+
+## Building on Windows
+
+The project uses C++20, JUCE and NeuralAmpModelerCore. Install Visual Studio 2026 with the Desktop development with C++ workload and a version of CMake that supports Visual Studio 2026. The project has been tested with CMake 4.3.1.
+
+From the repository root, run these commands in PowerShell.
+
+```powershell
+git submodule update --init --recursive
+cmake --preset vs2026
+cmake --build --preset release
+ctest --test-dir Build -C Release --output-on-failure
+```
+
+The build puts both targets under `Build/PedalRack_artefacts/Release/`.
+
+- `Standalone/PedalRack.exe`
+- `VST3/PedalRack.vst3`
+
+The build leaves the VST3 in that folder. To use it in your DAW, copy the entire `PedalRack.vst3` folder to a location your DAW scans.
+
+For a debug build, use `cmake --build --preset debug`.
