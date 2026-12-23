@@ -84,6 +84,8 @@ private:
     std::shared_ptr<IRControls> ir;
     std::shared_ptr<DriveControls> pedal;
     std::array<Slider, 3> pedalSliders;
+    ToggleButton calibrate { "NAM calibration" };
+    Slider interfaceInput;
     std::vector<Rack::Item> rows;
     Image amp, cabinet;
     int first = 0, drop = -1, tick = 0;
@@ -98,7 +100,8 @@ private:
     std::array<Slider, 6> sliders;
     using State = AudioProcessorValueTreeState;
     std::array<std::unique_ptr<State::SliderAttachment>, 6> attachments;
-    State::ButtonAttachment gateAttachment, monoAttachment;
+    State::SliderAttachment inputReferenceAttachment;
+    State::ButtonAttachment gateAttachment, monoAttachment, calibrationAttachment;
 };
 
 PluginEditor::PluginEditor(PluginProcessor& p, Theme style)
@@ -122,8 +125,10 @@ void PluginEditor::resized()
 PluginEditor::View::View(PluginProcessor& p, Theme style)
     : owner(p), rack(p.rack), amp(ImageCache::getFromMemory(RackArt::NAM_png, RackArt::NAM_pngSize)),
       cabinet(ImageCache::getFromMemory(RackArt::IR_png, RackArt::IR_pngSize)),
+      inputReferenceAttachment(owner.parameters, "interfaceInput", interfaceInput),
       gateAttachment(owner.parameters, "gateEnabled", gate),
-      monoAttachment(owner.parameters, "monoInput", mono)
+      monoAttachment(owner.parameters, "monoInput", mono),
+      calibrationAttachment(owner.parameters, "namCalibration", calibrate)
 {
     setSize(designWidth, designHeight);
     setOpaque(true);
@@ -229,20 +234,29 @@ PluginEditor::View::View(PluginProcessor& p, Theme style)
         addAndMakeVisible(slider);
         knob(slider);
         slider.setBounds(400 + static_cast<int>(i) * 233, 444, 170, 181);
-        slider.setRange(i == 2 ? -60 : 0, i == 2 ? 12 : 100, 0.1);
-        slider.setTextValueSuffix(i == 2 ? " dB" : " %");
-        slider.setDoubleClickReturnValue(true, i == 0 ? 35 : i == 1 ? 50 : 0);
+        slider.setRange(0, 10, 0.1);
+        slider.setNumDecimalPlacesToDisplay(1);
+        slider.setDoubleClickReturnValue(true, i == 0 ? 3.5 : 5.0);
         slider.onValueChange = [this, i]
         {
             if (!pedal)
                 return;
             const auto v = static_cast<float>(pedalSliders[i].getValue());
-            if (i == 0) pedal->drive = v;
-            if (i == 1) pedal->tone = v;
-            if (i == 2) pedal->levelDb = v;
+            if (i == 0) pedal->drive = v * 10.0f;
+            if (i == 1) pedal->tone = v * 10.0f;
+            // Centre Level at 0 dB while retaining the full -60 to +12 dB range.
+            if (i == 2) pedal->levelDb = (v - 5.0f) * (v < 5.0f ? 12.0f : 2.4f);
             changed();
         };
     }
+    addChildComponent(calibrate);
+    calibrate.setBounds(32, 406, 230, 36);
+    addChildComponent(interfaceInput);
+    interfaceInput.setName("Interface input at 0 dBFS");
+    interfaceInput.setSliderStyle(Slider::LinearBar);
+    interfaceInput.setTextBoxStyle(Slider::TextBoxLeft, false, 128, 34);
+    interfaceInput.setTextValueSuffix(" dBu");
+    interfaceInput.setBounds(362, 450, 128, 34);
     theme.setName("Theme");
     theme.addItem("Classic", 1);
     theme.addItem("Minimalistic", 2);
@@ -363,13 +377,23 @@ void PluginEditor::View::refresh()
     const auto* row = i >= 0 ? &rows[static_cast<size_t>(i)] : nullptr;
     ir = row ? row->ir : nullptr;
     pedal = row ? row->pedal : nullptr;
+    const bool nam = row && row->type == Rack::Type::nam;
+    calibrate.setVisible(nam);
+    const bool hasCalibration = nam && (row->levels.input || row->levels.output);
+    calibrate.setEnabled(hasCalibration);
+    calibrate.setAlpha(hasCalibration ? 1.0f : 0.4f);
+    interfaceInput.setVisible(nam);
     for (size_t n = 0; n < pedalSliders.size(); ++n)
     {
         auto& slider = pedalSliders[n];
         slider.setVisible(pedal != nullptr);
         if (pedal && !slider.isMouseButtonDown())
-            slider.setValue(n == 0 ? pedal->drive.load() : n == 1 ? pedal->tone.load() : pedal->levelDb.load(),
-                            dontSendNotification);
+        {
+            const auto db = pedal->levelDb.load();
+            const auto level = 5.0f + db / (db < 0 ? 12.0f : 2.4f);
+            slider.setValue(n == 0 ? pedal->drive.load() / 10.0f
+                                   : n == 1 ? pedal->tone.load() / 10.0f : level, dontSendNotification);
+        }
     }
     const bool space = rows.size() < SignalChain::capacity;
     prev.setVisible(first > 0);
@@ -648,10 +672,27 @@ void PluginEditor::View::drawPanel(Graphics& g)
     }
     else
     {
-        if (look.minimal)
-            RackLook::drawModule(g, { 95, 440, 330, 165 }, false, RackLook::muted);
-        else
-            g.drawImageWithin(amp, 24, 403, 478, 236, RectanglePlacement::centred);
+        const auto& refs = rows[static_cast<size_t>(index())].levels;
+        const bool on = calibrate.getToggleState();
+        text(g, calibrate.isEnabled() ? "All NAM blocks" : "No calibration metadata",
+             { 268, 406, 220, 36 }, 15, RackLook::muted, Justification::centredRight);
+        text(g, "Interface input level at 0 dBFS", { 32, 450, 310, 34 }, 16,
+             Colours::white, Justification::centredLeft);
+        text(g, "Capture", { 190, 493, 118, 29 }, 15, RackLook::muted);
+        text(g, "Trim", { 362, 493, 128, 29 }, 15, RackLook::muted);
+        const auto dbu = static_cast<float>(interfaceInput.getValue());
+        for (int i = 0; i < 2; ++i)
+        {
+            const int y = 520 + i * 34;
+            const auto value = i == 0 ? refs.input : refs.output;
+            const float trim = i == 0 ? refs.inputTrim(dbu) : refs.outputTrim(dbu);
+            text(g, i == 0 ? "Input" : "Output", { 32, y, 100, 34 }, 16, Colours::white, Justification::centredLeft);
+            text(g, value ? String(*value, 1) + " dBu" : String("N/A"), { 190, y, 118, 34 }, 16);
+            text(g, on && value ? Decibels::toString(trim, 1) : String("Off"),
+                 { 362, y, 128, 34 }, 16, on && value ? look.accent() : RackLook::muted);
+        }
+        text(g, "Missing capture levels are left unadjusted. Limit +/-24 dB.",
+             { 32, 594, 465, 33 }, 15, RackLook::muted, Justification::centredLeft, Font::plain);
         text(g, "NEURAL AMP MODELER", { 555, 415, 400, 30 }, 15, RackLook::muted, Justification::centredLeft);
         if (!lite.isVisible())
             text(g, "Mono model  /  Independent stereo processing", { 555, 562, 450, 30 }, 16,

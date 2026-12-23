@@ -2,6 +2,28 @@
 
 #include "../Engine/ProcessingBlock.h"
 #include <filesystem>
+#include <optional>
+
+struct NamLevels
+{
+    std::optional<float> input, output;
+    // dBu at digital full scale. Convert into the capture's reference and back.
+    float inputTrim(float reference) const noexcept
+    {
+        return input ? std::clamp(reference - *input, -24.0f, 24.0f) : 0.0f;
+    }
+    float outputTrim(float reference) const noexcept
+    {
+        return output ? std::clamp(*output - reference, -24.0f, 24.0f) : 0.0f;
+    }
+};
+
+// Non-owning references to processor parameters, which outlive the audio engine.
+struct NamCalibration
+{
+    const std::atomic<float>* enabled = nullptr;
+    const std::atomic<float>* input = nullptr;
+};
 
 class NamBlock final : public ProcessingBlock
 {
@@ -10,7 +32,8 @@ public:
     using Indicator = std::atomic<Status>;
     static_assert(Indicator::is_always_lock_free);
 
-    explicit NamBlock(const std::filesystem::path&, bool lite = false);
+    explicit NamBlock(const std::filesystem::path&, bool lite = false, NamCalibration = {});
+    NamLevels levels() const noexcept;
     bool supportsA2() const noexcept;
     ~NamBlock() override;
 
@@ -27,11 +50,12 @@ public:
 
 private:
     struct Model;
-    NamBlock(std::shared_ptr<const Model>, std::string, bool);
+    NamBlock(std::shared_ptr<const Model>, std::string, bool, NamCalibration);
     struct Render;
     const std::shared_ptr<const Model> model;
     const std::string name;
     const bool lite;
+    const NamCalibration calibration;
     std::unique_ptr<Render> render;
     std::shared_ptr<Indicator> indicator = std::make_shared<Indicator>(Status::waiting);
 };

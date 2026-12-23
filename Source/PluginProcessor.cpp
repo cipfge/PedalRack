@@ -21,6 +21,9 @@ static juce::AudioProcessorValueTreeState::ParameterLayout makeLayout()
     add("outputGain", "Output Gain", -60, 12, 0, "dB");
     layout.add(std::make_unique<juce::AudioParameterBool>(
         juce::ParameterID { "monoInput", 1 }, "Mono Input (Left)", false));
+    layout.add(std::make_unique<juce::AudioParameterBool>(
+        juce::ParameterID { "namCalibration", 1 }, "NAM Calibration", false));
+    add("interfaceInput", "Interface Input at 0 dBFS", -30, 36, 12, "dBu");
     return layout;
 }
 
@@ -122,6 +125,10 @@ void PluginProcessor::setStateInformation(const void* data, int size)
         state.removeChild(chain, nullptr);
     if (!state.getChildWithProperty("id", "monoInput").isValid())
         parameters.getParameter("monoInput")->setValueNotifyingHost(0.0f);
+    for (const auto* id : { "namCalibration", "interfaceInput" })
+        if (!state.getChildWithProperty("id", id).isValid())
+            if (auto* param = parameters.getParameter(id))
+                param->setValueNotifyingHost(param->getDefaultValue());
     parameters.replaceState(state);
 }
 

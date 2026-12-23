@@ -41,7 +41,8 @@ public:
     juce::AudioProcessorValueTreeState parameters;
     AudioEngine engine;
 
-    Rack rack { engine };
+    Rack rack { engine, { parameters.getRawParameterValue("namCalibration"),
+                          parameters.getRawParameterValue("interfaceInput") } };
 
 private:
     void timerCallback() override;

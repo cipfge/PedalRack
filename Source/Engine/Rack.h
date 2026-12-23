@@ -20,11 +20,12 @@ public:
         juce::File file;
         bool bypass = false, lite = false, a2 = false, loading = false;
         juce::String status;
+        NamLevels levels;
         std::shared_ptr<IRControls> ir;
         std::shared_ptr<DriveControls> pedal;
     };
 
-    explicit Rack(AudioEngine&);
+    explicit Rack(AudioEngine&, NamCalibration = {});
     void prepare(ProcessingBlock::Spec);
     void stop();
     std::vector<Item> items() const;
@@ -59,6 +60,7 @@ private:
     void loadNext(std::unique_lock<std::mutex>&, Slot&);
 
     AudioEngine& engine;
+    const NamCalibration calibration;
     mutable std::mutex mutex;
     std::vector<Slot> slots;
     ProcessingBlock::Spec spec {};

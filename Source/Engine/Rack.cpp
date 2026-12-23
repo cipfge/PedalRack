@@ -16,7 +16,8 @@ const char* nodeName(Rack::Type type)
 }
 }
 
-Rack::Rack(AudioEngine& audio) : engine(audio), worker([this](std::stop_token stop) { work(stop); }) {}
+Rack::Rack(AudioEngine& audio, NamCalibration refs)
+    : engine(audio), calibration(refs), worker([this](std::stop_token stop) { work(stop); }) {}
 
 Rack::Slot* Rack::find(const Key& key)
 {
@@ -256,7 +257,7 @@ void Rack::loadNext(std::unique_lock<std::mutex>& lock, Slot& source)
     try
     {
         model = std::make_unique<NamBlock>(
-            std::filesystem::path(item.file.getFullPathName().toWideCharPointer()), item.lite);
+            std::filesystem::path(item.file.getFullPathName().toWideCharPointer()), item.lite, calibration);
         model->setBypassed(item.bypass);
         model->prepare(config);
         if (model->status()->load() == NamBlock::Status::failed)
@@ -282,6 +283,7 @@ void Rack::loadNext(std::unique_lock<std::mutex>& lock, Slot& source)
         return;
     }
     slot->item.loading = false;
+    slot->item.levels = model->levels();
     slot->item.a2 = model->supportsA2();
     slot->item.lite = item.lite && slot->item.a2;
     slot->activeLite = slot->item.lite;

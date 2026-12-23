@@ -83,6 +83,7 @@ public:
         editing();
         concurrentEdits();
         state();
+        calibration();
         models();
     }
 
@@ -357,6 +358,63 @@ private:
         expect(!failed && audit.destroyed == 1000 && audit.wrongThread == 0);
     }
 
+    void calibration()
+    {
+        beginTest("NAM capture references, correction direction, bypass and resampling");
+        std::atomic<float> enabled { 1 }, input { 14.3f };
+        NamBlock calibrated("lstm.nam", false, { &enabled, &input });
+        NamBlock raw("lstm.nam");
+        const auto refs = calibrated.levels();
+        expectWithinAbsoluteError(refs.input.value_or(0), 18.3f, 0.001f);
+        expectWithinAbsoluteError(refs.output.value_or(0), 12.3f, 0.001f);
+        expect(NamLevels{}.inputTrim(12) == 0 && NamLevels{}.outputTrim(12) == 0);
+        const auto fixture = juce::File::getCurrentWorkingDirectory().getChildFile("lstm.nam").loadFileAsString();
+        for (int mask = 0; mask < 3; ++mask)
+        {
+            auto json = juce::JSON::parse(fixture);
+            auto* metadata = json["metadata"].getDynamicObject();
+            if (!metadata)
+            {
+                expect(false, "Missing test fixture metadata");
+                return;
+            }
+            if (!(mask & 1)) metadata->removeProperty("input_level_dbu");
+            if (!(mask & 2)) metadata->removeProperty("output_level_dbu");
+            juce::TemporaryFile temp(".nam");
+            expect(temp.getFile().replaceWithText(juce::JSON::toString(json)));
+            NamBlock partial(std::filesystem::path(temp.getFile().getFullPathName().toWideCharPointer()));
+            const auto levels = partial.levels();
+            expectWithinAbsoluteError(levels.inputTrim(14.3f), mask & 1 ? -4.0f : 0.0f, 0.001f);
+            expectWithinAbsoluteError(levels.outputTrim(14.3f), mask & 2 ? -2.0f : 0.0f, 0.001f);
+        }
+        expect(refs.inputTrim(-30) == -24 && refs.outputTrim(-30) == 24);
+        for (double rate : { 48000.0, 44100.0 })
+        {
+            calibrated.prepare({ rate, 128, 2 });
+            raw.prepare({ rate, 128, 2 });
+            Buffer a(2, 128), b(2, 128);
+            for (int k = 0; k < 10; ++k)
+            {
+                fill(a, 0.125f);
+                fill(b, 0.125f * juce::Decibels::decibelsToGain(-4.0f));
+                calibrated.process(ProcessingBlock::Audio(a));
+                raw.process(ProcessingBlock::Audio(b));
+                for (int ch = 0; ch < 2; ++ch)
+                    for (int n = 0; n < 128; ++n)
+                        expectWithinAbsoluteError(a.getSample(ch, n),
+                            b.getSample(ch, n) * juce::Decibels::decibelsToGain(-2.0f), 0.00001f);
+            }
+            calibrated.setBypassed(true);
+            for (int i = 0; i < 10; ++i)
+            {
+                fill(a, 0.125f);
+                calibrated.process(ProcessingBlock::Audio(a));
+            }
+            expect(a.getSample(0, 127) == 0.125f);
+            calibrated.setBypassed(false);
+        }
+    }
+
     void models()
     {
         beginTest("Native NAM stereo, bypass, replacement, rate changes and removal");
@@ -422,7 +480,7 @@ private:
     {
         beginTest("Host state round trip");
         PluginProcessor source, restored;
-        expect(source.getParameters().size() == 8);
+        expect(source.getParameters().size() == 10);
         source.prepareToPlay(48000, 64);
         Buffer audio(2, 128);
         juce::MidiBuffer midi;
@@ -464,11 +522,13 @@ private:
         beginTest("Legacy parameter-only state and unsupported versions");
         auto legacy = source.parameters.copyState();
         legacy.removeChild(legacy.getChildWithProperty("id", "monoInput"), nullptr);
+        legacy.removeChild(legacy.getChildWithProperty("id", "namCalibration"), nullptr);
         legacy.setProperty("version", 1, nullptr);
         restored.rack.add(Rack::Type::nam);
         juce::AudioProcessor::copyXmlToBinary(*legacy.createXml(), data);
         restored.setStateInformation(data.getData(), static_cast<int>(data.getSize()));
         expect(restored.rack.items().empty());
+        expect(restored.parameters.getParameter("namCalibration")->getValue() == 0.0f);
         expect(restored.parameters.getParameter("monoInput")->getValue() == 0.0f);
         expectWithinAbsoluteError(restored.parameters.getParameter("inputGain")->getValue(),
                                   source.parameters.getParameter("inputGain")->getValue(), 0.0001f);

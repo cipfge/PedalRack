@@ -20,6 +20,10 @@ struct NamBlock::Model
         auto probe = nam::get_dsp(path, data, { false });
         if (!probe || probe->NumInputChannels() != 1 || probe->NumOutputChannels() != 1)
             throw std::runtime_error("A mono input/output NAM model is required.");
+        if (probe->HasInputLevel() && std::isfinite(probe->GetInputLevel()))
+            levels.input = static_cast<float>(probe->GetInputLevel());
+        if (probe->HasOutputLevel() && std::isfinite(probe->GetOutputLevel()))
+            levels.output = static_cast<float>(probe->GetOutputLevel());
         if (data.architecture == "SlimmableContainer")
         {
             const auto& models = data.config.at("submodels");
@@ -38,6 +42,7 @@ struct NamBlock::Model
             rate = 48000.0;
     }
 
+    NamLevels levels;
     bool a2 = false;
     nam::dspData data;
     double rate = 0;
@@ -48,21 +53,34 @@ struct NamBlock::Render
     std::vector<std::unique_ptr<nam::DSP>> channels;
     std::unique_ptr<RateConverter> converter;
     juce::AudioBuffer<float> output, wet, delayLine;
-    juce::SmoothedValue<float> mix;
+    juce::AudioBuffer<float> calibrated;
+    juce::SmoothedValue<float> mix, inputGain, outputGain;
+
+    void updateGains(const NamCalibration& refs, const NamLevels& levels) noexcept
+    {
+        const bool on = refs.enabled && refs.input && refs.enabled->load() > 0.5f;
+        const float dbu = on ? refs.input->load() : 0.0f;
+        const auto in = on ? levels.inputTrim(dbu) : 0.0f;
+        const auto out = on ? levels.outputTrim(dbu) : 0.0f;
+        inputGain.setTargetValue(juce::Decibels::decibelsToGain(in));
+        outputGain.setTargetValue(juce::Decibels::decibelsToGain(out));
+    }
     int position = 0;
 };
 
-NamBlock::NamBlock(const std::filesystem::path& path, bool useLite)
-    : NamBlock(std::make_shared<Model>(path), juce::String(path.filename().wstring().c_str()).toStdString(), useLite)
+NamBlock::NamBlock(const std::filesystem::path& path, bool useLite, NamCalibration refs)
+    : NamBlock(std::make_shared<Model>(path), juce::String(path.filename().wstring().c_str()).toStdString(), useLite, refs)
 {
 }
 
-NamBlock::NamBlock(std::shared_ptr<const Model> source, std::string label, bool useLite)
-    : model(std::move(source)), name(std::move(label)), lite(useLite && model->a2)
+NamBlock::NamBlock(std::shared_ptr<const Model> source, std::string label, bool useLite, NamCalibration refs)
+    : model(std::move(source)), name(std::move(label)), lite(useLite && model->a2), calibration(refs)
 {
 }
 
 NamBlock::~NamBlock() = default;
+
+NamLevels NamBlock::levels() const noexcept { return model->levels; }
 
 bool NamBlock::supportsA2() const noexcept { return model->a2; }
 
@@ -70,7 +88,7 @@ double NamBlock::expectedRate() const noexcept { return model->rate; }
 
 std::unique_ptr<ProcessingBlock> NamBlock::duplicate() const
 {
-    return std::unique_ptr<ProcessingBlock>(new NamBlock(model, name, lite));
+    return std::unique_ptr<ProcessingBlock>(new NamBlock(model, name, lite, calibration));
 }
 
 void NamBlock::prepare(const Spec& spec)
@@ -82,6 +100,10 @@ void NamBlock::prepare(const Spec& spec)
         const auto rate = model->rate > 0 ? model->rate : spec.sampleRate;
         const int channels = static_cast<int>(spec.numChannels);
         int size = static_cast<int>(spec.maximumBlockSize);
+        prepared->calibrated.setSize(channels, size);
+        prepared->updateGains(calibration, model->levels);
+        prepared->inputGain.reset(spec.sampleRate, 0.020);
+        prepared->outputGain.reset(spec.sampleRate, 0.020);
         prepared->mix.reset(spec.sampleRate, 0.010);
         prepared->mix.setCurrentAndTargetValue(isBypassed() ? 0.0f : 1.0f);
         if (rate != spec.sampleRate)
@@ -142,7 +164,15 @@ void NamBlock::process(Audio audio) noexcept
     auto wet = Audio(r.converter ? r.wet : r.output).getSubBlock(0, count);
     if (valid)
     {
-        const auto input = r.converter ? r.converter->toNative(audio) : audio;
+        r.updateGains(calibration, model->levels);
+        auto source = audio;
+        if (r.inputGain.isSmoothing() || r.inputGain.getCurrentValue() != 1.0f)
+        {
+            // Keep the dry path untouched for bypass and model failures.
+            source = Audio(r.calibrated).getSubBlock(0, count);
+            source.replaceWithProductOf(audio, r.inputGain);
+        }
+        const auto input = r.converter ? r.converter->toNative(source) : source;
         const int frames = static_cast<int>(input.getNumSamples());
         try
         {
@@ -167,6 +197,9 @@ void NamBlock::process(Audio audio) noexcept
         else if (r.converter)
             r.converter->toHost(Audio(r.output).getSubBlock(0, input.getNumSamples()), wet);
     }
+
+    if (valid && (r.outputGain.isSmoothing() || r.outputGain.getCurrentValue() != 1.0f))
+        wet.multiplyBy(r.outputGain);
 
     r.mix.setTargetValue(isBypassed() ? 0.0f : 1.0f);
     const int delay = latencySamples();
