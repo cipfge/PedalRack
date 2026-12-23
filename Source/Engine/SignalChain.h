@@ -18,6 +18,9 @@ public:
     Result move(Id, size_t position);
     bool setBypassed(Id, bool);
     bool collectRetired();
+    std::vector<Id> orderIds();
+    int latencySamples();
+    double tailSeconds() const noexcept { return tail.load(); }
 
     // Lifecycle operations require suspended audio.
     void prepare(const ProcessingBlock::Spec&);
@@ -48,4 +51,5 @@ private:
     ProcessingBlock::Spec spec {};
     std::atomic<bool> published { false }, acknowledged { false };
     bool active = false;
+    std::atomic<double> tail { 0 };
 };

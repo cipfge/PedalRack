@@ -26,6 +26,9 @@ public:
 
     // Control thread only. Copy configuration, never live audio histories.
     virtual std::unique_ptr<ProcessingBlock> duplicate() const { return {}; }
+    virtual bool handlesBypass() const noexcept { return false; }
+    virtual int latencySamples() const noexcept { return 0; }
+    virtual double tailSeconds() const noexcept { return 0; }
     bool isBypassed() const noexcept { return bypassed.load(std::memory_order_relaxed); }
     void setBypassed(bool value) noexcept { bypassed.store(value, std::memory_order_relaxed); }
 

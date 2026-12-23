@@ -48,6 +48,7 @@ void PluginProcessor::prepareToPlay(double rate, int size)
 {
     engine.prepare({ rate, static_cast<juce::uint32>(std::max(1, size)),
                      static_cast<juce::uint32>(getTotalNumInputChannels()) });
+    setLatencySamples(engine.latencySamples());
 }
 
 void PluginProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBuffer&)
@@ -134,4 +135,36 @@ juce::String PluginProcessor::modelStatus() const
         case NamBlock::Status::ready: return modelName;
     }
     return {};
+}
+
+
+bool PluginProcessor::addIR()
+{
+    auto block = std::make_unique<IRBlock>();
+    IRSlot slot { block->getInstanceId(), block->controls };
+    if (engine.chain().add(std::move(block), slot.id) != SignalChain::Result::ok)
+        return false;
+    irSlots.push_back(std::move(slot));
+    return true;
+}
+
+bool PluginProcessor::removeIR(size_t index)
+{
+    if (index >= irSlots.size() || engine.chain().remove(irSlots[index].id) != SignalChain::Result::ok)
+        return false;
+    irSlots.erase(irSlots.begin() + static_cast<std::ptrdiff_t>(index));
+    return true;
+}
+
+bool PluginProcessor::moveIR(size_t index, int direction)
+{
+    if (index >= irSlots.size())
+        return false;
+    const auto id = irSlots[index].id;
+    const auto order = engine.chain().orderIds();
+    const auto pos = std::find(order.begin(), order.end(), id);
+    if (pos == order.end())
+        return false;
+    const auto target = static_cast<size_t>(std::distance(order.begin(), pos) + direction);
+    return engine.chain().move(id, target) == SignalChain::Result::ok;
 }

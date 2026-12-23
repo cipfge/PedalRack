@@ -19,6 +19,15 @@ private:
     juce::Label status;
     juce::String error;
     std::unique_ptr<juce::FileChooser> chooser;
+    void setupIR();
+    void selectIR(int index);
+    void refreshIR(bool settled);
+    juce::ComboBox instances;
+    juce::TextButton addIR { "+ IR" }, deleteIR { "Remove" }, up { "Up" }, down { "Down" }, wav { "Load WAV" };
+    juce::ToggleButton normalise { "Normalize" }, bypassIR { "Bypass IR" };
+    juce::Label info, orderLabel;
+    std::array<juce::Slider, 3> irSliders;
+    std::array<juce::Label, 3> irLabels;
     using State = juce::AudioProcessorValueTreeState;
     juce::ToggleButton gate { "Noise Gate" };
     std::array<juce::Label, 6> labels;

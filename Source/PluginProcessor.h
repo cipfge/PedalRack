@@ -2,6 +2,7 @@
 
 #include "Engine/AudioEngine.h"
 #include "DSP/NamBlock.h"
+#include "DSP/IRBlock.h"
 
 #include <juce_audio_processors/juce_audio_processors.h>
 
@@ -14,7 +15,7 @@ public:
     bool acceptsMidi() const override { return false; }
     bool producesMidi() const override { return false; }
     bool isMidiEffect() const override { return false; }
-    double getTailLengthSeconds() const override { return 0.0; }
+    double getTailLengthSeconds() const override { return engine.tailSeconds(); }
 
     void prepareToPlay(double, int) override;
     void releaseResources() override { engine.stop(); }
@@ -45,6 +46,17 @@ public:
     juce::String modelStatus() const;
     bool hasModel() const { return modelId != 0; }
     bool modelBypassed() const { return bypassed; }
+
+    struct IRSlot
+    {
+        ProcessingBlock::Id id;
+        std::shared_ptr<IRControls> controls;
+        bool bypassed = false;
+    };
+    bool addIR();
+    bool removeIR(size_t);
+    bool moveIR(size_t, int direction);
+    std::vector<IRSlot> irSlots;
 
 private:
     ProcessingBlock::Id modelId = 0;

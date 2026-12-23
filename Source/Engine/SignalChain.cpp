@@ -139,6 +139,26 @@ bool SignalChain::setBypassed(Id id, bool bypassed)
     return true;
 }
 
+std::vector<SignalChain::Id> SignalChain::orderIds()
+{
+    std::scoped_lock lock(control);
+    std::vector<Id> ids;
+    const auto& order = orders[latest];
+    for (size_t i = 0; i < order.count; ++i)
+        ids.push_back(storage[order.slots[i]]->getInstanceId());
+    return ids;
+}
+
+int SignalChain::latencySamples()
+{
+    std::scoped_lock lock(control);
+    int total = 0;
+    const auto& order = orders[latest];
+    for (size_t i = 0; i < order.count; ++i)
+        total += storage[order.slots[i]]->latencySamples();
+    return total;
+}
+
 void SignalChain::prepare(const ProcessingBlock::Spec& newSpec)
 {
     std::scoped_lock lock(control);
@@ -164,6 +184,11 @@ void SignalChain::beginBuffer() noexcept
     active = published.load(std::memory_order_acquire);
     // No further reads from the old order or its removed slots.
     acknowledged.store(active, std::memory_order_release);
+    const auto& order = orders[active];
+    double duration = 0;
+    for (size_t i = 0; i < order.count; ++i)
+        duration += storage[order.slots[i]]->tailSeconds();
+    tail.store(duration);
 }
 
 void SignalChain::process(ProcessingBlock::Audio audio) noexcept
@@ -172,7 +197,7 @@ void SignalChain::process(ProcessingBlock::Audio audio) noexcept
     for (size_t i = 0; i < order.count; ++i)
     {
         auto& block = *storage[order.slots[i]];
-        if (!block.isBypassed())
+        if (!block.isBypassed() || block.handlesBypass())
             block.process(audio);
     }
 }

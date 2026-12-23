@@ -34,6 +34,10 @@ target_sources(PedalRack PRIVATE
     Source/Engine/SignalChain.cpp
     Source/Engine/SignalChain.h
     Source/DSP/Level.h
+    Source/DSP/IRBlock.h
+    Source/DSP/IRBlock.cpp
+    Source/Engine/IRLoader.h
+    Source/Engine/IRLoader.cpp
     Source/DSP/NamBlock.cpp
     Source/DSP/NamBlock.h
     Source/DSP/InputBlock.cpp
@@ -66,7 +70,7 @@ target_link_libraries(PedalRack
 
 include(CTest)
 if(BUILD_TESTING)
-    add_executable(PedalRackTests Tests/AudioEngineTests.cpp)
+    add_executable(PedalRackTests Tests/AudioEngineTests.cpp Tests/IRBlockTests.cpp)
     target_link_libraries(PedalRackTests PRIVATE PedalRack)
     target_include_directories(PedalRackTests PRIVATE Source External/JUCE/modules)
     target_compile_definitions(PedalRackTests PRIVATE JUCE_GLOBAL_MODULE_SETTINGS_INCLUDED=1)
