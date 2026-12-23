@@ -1,5 +1,6 @@
 #include "PluginProcessor.h"
 #include "PluginEditor.h"
+#include "UI/TunerPanel.h"
 #include "DSP/OverdriveBlock.h"
 #include "DSP/DistortionBlock.h"
 #include <thread>
@@ -92,6 +93,8 @@ public:
         reverb();
         fuzz();
         chorus();
+        sweepPedals();
+        tuning();
         analogDelay();
         editing();
         concurrentEdits();
@@ -216,6 +219,146 @@ private:
         const auto rows = rack.items();
         expect(rows.size() == 2 && rows.front().chorus->rate == 1 && rows.back().chorus->rate == 9
                && rows.back().chorus->depth == 8);
+    }
+
+    void sweepPedals()
+    {
+        beginTest("Phaser and flanger sweep, channel isolation, reset and bypass");
+        for (const int rate : { 44100, 48000, 88200, 96000 })
+        {
+            PhaserBlock phaser;
+            FlangerBlock flanger;
+            flanger.controls->regen = 10;
+            for (ProcessingBlock* block : std::array<ProcessingBlock*, 2> { &phaser, &flanger })
+            {
+                block->prepare({ static_cast<double>(rate), 257, 2 });
+                Buffer audio(2, 257);
+                float quiet = 1, loud = 0;
+                for (int i = 0; i < rate / 257; ++i)
+                {
+                    audio.clear();
+                    for (int n = 0; n < 257; ++n)
+                        audio.setSample(0, n, 0.1f * static_cast<float>(std::sin(
+                            juce::MathConstants<double>::twoPi * 440 * (257 * i + n) / rate)));
+                    block->process(ProcessingBlock::Audio(audio));
+                    expect(audio.getMagnitude(1, 0, 257) == 0);
+                    const float rms = audio.getRMSLevel(0, 0, 257);
+                    expect(std::isfinite(rms) && rms < 1);
+                    if (i > 20)
+                    {
+                        quiet = std::min(quiet, rms);
+                        loud = std::max(loud, rms);
+                    }
+                }
+                expect(loud - quiet > 0.02f && block->latencySamples() == 0);
+                block->reset();
+                audio.clear();
+                block->process(ProcessingBlock::Audio(audio));
+                expect(audio.getMagnitude(0, 257) == 0);
+                block->setBypassed(true);
+                for (int i = 0; i < 10; ++i)
+                {
+                    fill(audio, 0.25f);
+                    block->process(ProcessingBlock::Audio(audio));
+                }
+                expect(audio.getSample(0, 256) == 0.25f);
+            }
+        }
+
+        beginTest("Zero width fixes flanger delay at the manual setting");
+        for (float speed : { 0.0f, 10.0f })
+        {
+            FlangerBlock block;
+            block.controls->manual = 0;
+            block.controls->width = 0;
+            block.controls->speed = speed;
+            block.prepare({ 48000, 1024, 1 });
+            Buffer impulse(1, 1024);
+            impulse.clear();
+            impulse.setSample(0, 0, 1);
+            block.process(ProcessingBlock::Audio(impulse));
+            expect(impulse.getMagnitude(0, 1, 613) == 0 && impulse.getSample(0, 614) > 0.1f);
+        }
+
+        beginTest("Independent modulation settings survive duplication and recall");
+        PluginProcessor processor;
+        auto& rack = processor.rack;
+        const auto key = rack.add(Rack::Type::phaser);
+        auto p = rack.items().front().phaser;
+        p->speed = 9;
+        rack.duplicate(key);
+        p->speed = 1;
+        const auto second = rack.add(Rack::Type::flanger);
+        auto f = rack.items().back().flanger;
+        f->width = 0;
+        f->manual = 3;
+        f->speed = 7;
+        f->regen = 8;
+        rack.duplicate(second);
+        f->width = 6;
+        expect(rack.restore(rack.save()));
+        const auto rows = rack.items();
+        expect(rows.size() == 4 && rows[0].phaser->speed == 1 && rows[1].phaser->speed == 9
+               && rows[2].flanger->width == 6 && rows[3].flanger->width == 0
+               && rows[3].flanger->manual == 3 && rows[3].flanger->speed == 7 && rows[3].flanger->regen == 8);
+    }
+
+    void tuning()
+    {
+        beginTest("Chromatic tuner accuracy on dry guitar input");
+        Tuner tuner;
+        for (const int rate : { 44100, 48000, 88200, 96000 })
+        {
+            tuner.prepare(rate);
+            for (const double hz : { 41.203, 61.735, 82.407, 110.0, 146.83, 196.0, 246.94, 329.63, 440.0, 445.0, 659.25 })
+            {
+                tuner.enable(true);
+                Buffer audio(2, 257);
+                double result = 0;
+                for (int n = 0; n < rate / 4; n += 257)
+                {
+                    for (int i = 0; i < 257; ++i)
+                    {
+                        const double phase = juce::MathConstants<double>::twoPi * hz * (n + i) / rate;
+                        audio.setSample(0, i, static_cast<float>(0.1 * std::sin(phase) + 0.06 * std::sin(2 * phase)));
+                        audio.setSample(1, i, 0.25f);
+                    }
+                    tuner.capture(audio);
+                    if ((n / 257) % 6 == 5)
+                        result = tuner.measure(rate);
+                }
+                expect(result > 0 && std::abs(1200 * std::log2(result / hz)) < 3,
+                       juce::String(hz) + " Hz measured as " + juce::String(result));
+            }
+        }
+        beginTest("Silence, tuner output mute and automatic unmute");
+        PluginProcessor processor;
+        processor.prepareToPlay(48000, 128);
+        processor.tuner.enable(true);
+        Buffer audio(2, 128);
+        juce::MidiBuffer midi;
+        for (int i = 0; i < 40; ++i)
+        {
+            audio.clear();
+            processor.processBlock(audio, midi);
+        }
+        expect(processor.tuner.measure(48000) == 0);
+        processor.tuner.mute(true);
+        for (int i = 0; i < 40; ++i)
+        {
+            for (int n = 0; n < 128; ++n)
+                audio.setSample(0, n, 0.1f * std::sin(juce::MathConstants<float>::twoPi * 110 * static_cast<float>(128 * i + n) / 48000));
+            processor.processBlock(audio, midi);
+        }
+        expect(audio.getMagnitude(0, 128) == 0);
+        expectWithinAbsoluteError(processor.tuner.measure(48000), 110.0, 0.1);
+        processor.tuner.enable(false);
+        for (int i = 0; i < 5; ++i)
+        {
+            fill(audio, 0.125f);
+            processor.processBlock(audio, midi);
+        }
+        expect(audio.getSample(0, 127) == 0.125f && audio.getSample(1, 127) == 0.125f);
     }
 
     void analogDelay()
@@ -492,7 +635,7 @@ private:
         {
             PluginProcessor processor;
             processor.prepareToPlay(48000, 64);
-            for (int i = 0; i < 9; ++i)
+            for (int i = 0; i < 11; ++i)
                 processor.rack.add(Rack::Type::eq);
             PluginEditor editor(processor, style);
             auto* view = editor.getChildComponent(0);
@@ -523,11 +666,11 @@ private:
 
     void stereoScrolling()
     {
-        beginTest("Stereo lanes scroll independently after eight blocks");
+        beginTest("Stereo lanes scroll independently after ten blocks");
         PluginProcessor processor;
         processor.parameters.getParameter("monoInput")->setValueNotifyingHost(0);
         processor.prepareToPlay(48000, 64);
-        for (int i = 0; i < 9; ++i)
+        for (int i = 0; i < 11; ++i)
         {
             processor.rack.add(Rack::Type::eq);
             processor.rackB.add(Rack::Type::eq);
@@ -1084,7 +1227,8 @@ private:
     {
         beginTest("Host state round trip");
         PluginProcessor source, restored;
-        expect(source.getParameters().size() == 18);
+        expect(source.getParameters().size() == 19);
+        expect(source.parameters.getRawParameterValue("tunerReference")->load() == 440.0f);
         source.prepareToPlay(48000, 64);
         Buffer audio(2, 128);
         juce::MidiBuffer midi;
@@ -1132,6 +1276,7 @@ private:
         beginTest("Legacy parameter-only state and unsupported versions");
         auto legacy = source.parameters.copyState();
         legacy.removeChild(legacy.getChildWithProperty("id", "monoInput"), nullptr);
+        legacy.removeChild(legacy.getChildWithProperty("id", "tunerReference"), nullptr);
         legacy.removeChild(legacy.getChildWithProperty("id", "namCalibration"), nullptr);
         legacy.setProperty("version", 1, nullptr);
         restored.rack.add(Rack::Type::nam);
@@ -1140,6 +1285,7 @@ private:
         expect(restored.rack.items().empty());
         expect(restored.parameters.getParameter("namCalibration")->getValue() == 0.0f);
         expect(restored.parameters.getParameter("monoInput")->getValue() == 0.0f);
+        expect(restored.parameters.getRawParameterValue("tunerReference")->load() == 440.0f);
         expectWithinAbsoluteError(restored.parameters.getParameter("inputGain")->getValue(),
                                   source.parameters.getParameter("inputGain")->getValue(), 0.0001f);
         const auto key = restored.rack.add(Rack::Type::ir);
@@ -1167,7 +1313,7 @@ int main(int argc, char** argv)
         if (output.createDirectory().failed())
             return 1;
         processor.parameters.getParameter("monoInput")->setValueNotifyingHost(1);
-        for (const auto* panel : { "empty-dual", "input", "nam", "ir", "od", "dist", "comp", "eq", "reverb", "fuzz", "chorus", "delay", "dual" })
+        for (const auto* panel : { "empty-dual", "input", "tuner", "nam", "ir", "od", "dist", "comp", "eq", "reverb", "fuzz", "chorus", "phaser", "flanger", "delay", "dual" })
         {
             if (std::string_view(panel) == "empty-dual")
                 processor.parameters.getParameter("monoInput")->setValueNotifyingHost(0);
@@ -1197,6 +1343,10 @@ int main(int argc, char** argv)
                 processor.rack.add(Rack::Type::fuzz);
             if (std::string_view(panel) == "chorus")
                 processor.rack.add(Rack::Type::chorus);
+            if (std::string_view(panel) == "phaser")
+                processor.rack.add(Rack::Type::phaser);
+            if (std::string_view(panel) == "flanger")
+                processor.rack.add(Rack::Type::flanger);
             if (std::string_view(panel) == "delay")
                 processor.rack.add(Rack::Type::delay);
             if (std::string_view(panel) == "dual")
@@ -1213,6 +1363,27 @@ int main(int argc, char** argv)
             for (auto style : { PluginEditor::Theme::classic, PluginEditor::Theme::minimalistic })
             {
                 PluginEditor editor(processor, style);
+                if (std::string_view(panel) == "tuner")
+                {
+                    for (auto* child : editor.getChildComponent(0)->getChildren())
+                        if (auto* button = dynamic_cast<juce::TextButton*>(child);
+                            button && button->getButtonText() == "Tuner")
+                            button->onClick();
+                    for (int i = 0; i < 80; ++i)
+                    {
+                        for (int n = 0; n < 64; ++n)
+                            buffer.setSample(0, n, static_cast<float>(0.1 * std::sin(
+                                juce::MathConstants<double>::twoPi * 109 * (64 * i + n) / 48000)));
+                        processor.processBlock(buffer, midi);
+                    }
+                    for (auto* child : editor.getChildComponent(0)->getChildren())
+                        if (auto* tuner = dynamic_cast<TunerPanel*>(child))
+                        {
+                            if (style == PluginEditor::Theme::minimalistic)
+                                tuner->reference.setValue(436, juce::sendNotificationSync);
+                            tuner->update(48000);
+                        }
+                }
                 const auto suffix = style == PluginEditor::Theme::classic ? ".png" : "-minimal.png";
                 auto image = editor.createComponentSnapshot(editor.getLocalBounds());
                 auto stream = output.getChildFile(juce::String(panel) + suffix).createOutputStream();

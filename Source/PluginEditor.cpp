@@ -1,4 +1,5 @@
 #include "PluginEditor.h"
+#include "UI/TunerPanel.h"
 #include "PluginProcessor.h"
 #include <RackArt.h>
 
@@ -7,7 +8,7 @@ using namespace juce;
 namespace
 {
 constexpr int designWidth = 1120, designHeight = 700;
-constexpr int visibleBlocks = 8;
+constexpr int visibleBlocks = 10;
 constexpr int calibrationX = 585;
 constexpr auto inputKey = "input";
 constexpr auto outputKey = "output";
@@ -30,6 +31,8 @@ String pedalName(Rack::Type type)
     if (type == Rack::Type::reverb) return "Reverb";
     if (type == Rack::Type::fuzz) return "Fuzz";
     if (type == Rack::Type::chorus) return "Chorus";
+    if (type == Rack::Type::phaser) return "Phaser";
+    if (type == Rack::Type::flanger) return "Flanger";
     if (type == Rack::Type::delay) return "Analog Delay";
     if (type == Rack::Type::eq) return "Graphic EQ";
     if (type == Rack::Type::compressor) return "Compressor";
@@ -41,6 +44,8 @@ RackLook::PedalArt pedalArt(Rack::Type type)
     if (type == Rack::Type::reverb) return { "VERB", Colour(0xff454d64), 3 };
     if (type == Rack::Type::fuzz) return { "FUZZ", Colour(0xff188e97), 2 };
     if (type == Rack::Type::chorus) return { "CHORUS", Colour(0xff387db3), 2 };
+    if (type == Rack::Type::phaser) return { "PHASE", Colour(0xffe96a1d), 1 };
+    if (type == Rack::Type::flanger) return { "FLANGE", Colour(0xff58616a), 4 };
     if (type == Rack::Type::delay) return { "DELAY", Colour(0xff19744b), 3 };
     if (type == Rack::Type::eq) return { "EQ", Colour(0xff63748c), 0 };
     if (type == Rack::Type::compressor) return { "COMP", Colour(0xffcf3039), 2 };
@@ -106,6 +111,9 @@ private:
 
     RackLook look;
     PluginProcessor& owner;
+    TextButton tunerButton { "Tuner" };
+    TunerPanel tunerPanel { owner.tuner, look };
+    AudioProcessorValueTreeState::SliderAttachment tunerReference { owner.parameters, "tunerReference", tunerPanel.reference };
     TextButton copyLane { "Copy A to B" };
     bool two = false, lower = false;
     int otherFirst = 0;
@@ -132,6 +140,19 @@ private:
     std::shared_ptr<IRControls> ir;
     std::shared_ptr<DriveControls> pedal;
     std::shared_ptr<CompressorControls> compressor;
+    std::array<Slider, 4> sweepSliders;
+    std::atomic<float>* sweepParameter(size_t i) const
+    {
+        const int selectedIndex = index();
+        if (selectedIndex < 0)
+            return nullptr;
+        const auto& item = rows[static_cast<size_t>(selectedIndex)];
+        if (item.phaser && i == 2)
+            return &item.phaser->speed;
+        if (auto& f = item.flanger)
+            return std::array { &f->manual, &f->width, &f->speed, &f->regen }[i];
+        return nullptr;
+    }
     std::shared_ptr<ChorusControls> chorus;
     std::shared_ptr<ReverbControls> reverb;
     ComboBox reverbMode;
@@ -372,6 +393,22 @@ PluginEditor::View::View(PluginProcessor& p, Theme style)
             changed();
         }
     };
+    for (size_t i = 0; i < sweepSliders.size(); ++i)
+    {
+        auto& slider = sweepSliders[i];
+        addChildComponent(slider);
+        knob(slider);
+        slider.setRange(0, 10, 0.1);
+        slider.setDoubleClickReturnValue(true, 5);
+        slider.onValueChange = [this, i]
+        {
+            if (auto* value = sweepParameter(i))
+            {
+                *value = static_cast<float>(sweepSliders[i].getValue());
+                changed();
+            }
+        };
+    }
     addChildComponent(modulation);
     modulation.setBounds(112, 586, 128, 40);
     modulation.onClick = [this]
@@ -476,6 +513,15 @@ PluginEditor::View::View(PluginProcessor& p, Theme style)
         if (file.getParentDirectory().createDirectory().wasOk())
             file.replaceWithText(theme.getText());
     };
+    addAndMakeVisible(tunerButton);
+    tunerButton.setBounds(244, 11, 132, 34);
+    addChildComponent(tunerPanel);
+    tunerPanel.setBounds(8, 330, 1104, 321);
+    tunerButton.onClick = [this]
+    {
+        tunerPanel.open(!tunerPanel.isVisible());
+        tunerButton.setButtonText(tunerPanel.isVisible() ? "Close tuner" : "Tuner");
+    };
     enabled.setTitle("Block enabled");
     enabled.setTooltip("Enable or bypass the selected block");
     refresh();
@@ -559,6 +605,8 @@ void PluginEditor::View::changed()
 
 void PluginEditor::View::timerCallback()
 {
+    if (tunerPanel.isVisible())
+        tunerPanel.update(owner.hostRate());
     for (size_t i = 0; i < levels.size(); ++i)
     {
         const auto peak = i < 2 ? owner.engine.inputPeak(i) : owner.engine.outputPeak(i - 2);
@@ -628,6 +676,18 @@ void PluginEditor::View::refresh()
     ir = row ? row->ir : nullptr;
     pedal = row ? row->pedal : nullptr;
     compressor = row ? row->compressor : nullptr;
+    for (size_t n = 0; n < sweepSliders.size(); ++n)
+    {
+        auto& slider = sweepSliders[n];
+        auto* value = sweepParameter(n);
+        slider.setVisible(value != nullptr);
+        if (!value)
+            continue;
+        const int x = row && row->phaser ? 633 : 353 + static_cast<int>(n) * 187;
+        slider.setBounds(x, 444, 170, 181);
+        if (!slider.isMouseButtonDown())
+            slider.setValue(value->load(), dontSendNotification);
+    }
     chorus = row ? row->chorus : nullptr;
     reverb = row ? row->reverb : nullptr;
     reverbMode.setVisible(reverb != nullptr);
@@ -886,8 +946,8 @@ void PluginEditor::View::drawDual(Graphics& g)
             look.power(g, { static_cast<float>(box.getRight() - 14), static_cast<float>(y + 14) }, !item.bypass);
             const String name = !stomp ? String(item.ir ? "IR" : "NAM")
                                       : compact ? String(pedalArt(item.type).label) : pedalName(item.type);
-            text(g, name, box.withY(y + (compact ? 66 : 60)).withHeight(compact ? 18 : 23), compact ? 12.0f : 16.0f, item.bypass ? RackLook::muted : Colours::white);
-            const auto detail = item.bypass ? String("Bypassed") : item.loading ? String("Loading...")
+            text(g, name, box.withY(y + (compact ? 66 : 60)).withHeight(compact ? 18 : 23), box.getWidth() < 55 ? 10.5f : compact ? 12.0f : 16.0f, item.bypass ? RackLook::muted : Colours::white);
+            const auto detail = item.bypass ? String(compact ? "Off" : "Bypassed") : item.loading ? String(compact ? "..." : "Loading...")
                                                                                 : item.file.getFileNameWithoutExtension();
             text(g, detail, box.reduced(5, 0).withY(y + 81).withHeight(18), 13, ink);
         }
@@ -945,6 +1005,7 @@ void PluginEditor::View::drawChain(Graphics& g)
         const bool active = item.key == selected;
         const bool isPedal = item.isPedal();
         const bool compact = box.getWidth() < 125;
+        const float labelSize = box.getWidth() < 75 ? 14.0f : 16.0f;
         const String label = !isPedal ? String(cab ? "IR" : "NAM")
                                        : compact ? String(pedalArt(item.type).label) : pedalName(item.type);
         if (look.minimal)
@@ -960,7 +1021,7 @@ void PluginEditor::View::drawChain(Graphics& g)
                 look.drawPedal(g, icon, pedalArt(item.type), ink, item.bypass);
             else
                 RackLook::drawModule(g, icon, cab, ink);
-            text(g, label, box.withTrimmedTop(144), compact ? 16.0f : 20.0f);
+            text(g, label, box.withTrimmedTop(144), compact ? labelSize : 20.0f);
             look.power(g, powerBox(i).getCentre().toFloat(), !item.bypass);
         }
         else
@@ -986,7 +1047,7 @@ void PluginEditor::View::drawChain(Graphics& g)
             g.setColour(item.bypass ? RackLook::line : look.accent());
             g.drawRoundedRectangle(power.toFloat(), 6, 1.4f);
             look.power(g, power.getCentre().toFloat(), !item.bypass);
-            text(g, label, box.withY(265).withHeight(25), compact ? 16.0f : 18.0f, active ? look.accent() : Colours::white);
+            text(g, label, box.withY(265).withHeight(25), compact ? labelSize : 18.0f, active ? look.accent() : Colours::white);
         }
         auto sub = item.file.getFileNameWithoutExtension();
         if (item.a2)
@@ -1057,7 +1118,7 @@ void PluginEditor::View::drawPanel(Graphics& g)
         g.drawVerticalLine(961, 405, 628);
         return;
     }
-    if (pedal || compressor || chorus || reverb || delay)
+    if (pedal || compressor || chorus || reverb || delay || sweepSliders[2].isVisible())
     {
         const auto& row = rows[static_cast<size_t>(index())];
         text(g, pedalName(row.type).toUpperCase(), { 102, 335, 388, 52 }, 24, Colours::white, Justification::centredLeft);
@@ -1075,6 +1136,14 @@ void PluginEditor::View::drawPanel(Graphics& g)
         }
         g.setColour(RackLook::line);
         g.drawVerticalLine(338, 415, 627);
+        if (row.phaser || row.flanger)
+        {
+            constexpr std::array labels { "Manual", "Width", "Speed", "Regen" };
+            for (size_t i = 0; i < labels.size(); ++i)
+                if (sweepSliders[i].isVisible())
+                    text(g, labels[i], sweepSliders[i].getBounds().withY(405).withHeight(36), 20);
+            return;
+        }
         if (delay)
         {
             constexpr std::array labels { "Regen", "Mix", "Delay" };
@@ -1162,7 +1231,8 @@ void PluginEditor::View::paint(Graphics& g)
     g.setColour(RackLook::line);
     g.drawHorizontalLine(56, 0, designWidth);
     text(g, "PEDALRACK", { 24, 2, 230, 50 }, 32, Colours::white, Justification::centredLeft, Font::bold | Font::italic);
-    text(g, two ? "Stereo lanes" : "Signal Chain", two ? Rectangle<int>(238, 8, 186, 40) : Rectangle<int>(256, 8, 354, 40), 18);
+    if (!two)
+        text(g, "Signal Chain", { 394, 8, 202, 40 }, 18);
     text(g, "Theme", { 616, 8, 74, 40 }, 16, Colours::white, Justification::centredRight);
     text(g, mono.isVisible() ? "Stereo" : "Mono input", { 849, 8, mono.isVisible() ? 105 : 246, 40 },
          16, Colours::white, Justification::centredRight);
@@ -1178,16 +1248,19 @@ void PluginEditor::View::showMenu(bool adding, bool front)
     PopupMenu menu;
     if (adding)
     {
-        menu.addItem(1, "NAM Capture");
-        menu.addItem(2, "Cabinet IR");
-        menu.addSeparator();
         menu.addItem(10, "Compressor");
         menu.addItem(8, "Overdrive");
         menu.addItem(9, "Distortion");
-        menu.addItem(11, "Graphic EQ");
-        menu.addItem(12, "Analog Delay");
-        menu.addItem(15, "Chorus");
         menu.addItem(14, "Fuzz");
+        menu.addSeparator();
+        menu.addItem(1, "NAM Capture");
+        menu.addItem(2, "Cabinet IR");
+        menu.addSeparator();
+        menu.addItem(11, "Graphic EQ");
+        menu.addItem(15, "Chorus");
+        menu.addItem(16, "Phaser");
+        menu.addItem(17, "Flanger");
+        menu.addItem(12, "Analog Delay");
         menu.addItem(13, "Reverb");
     }
     else
@@ -1212,6 +1285,8 @@ void PluginEditor::View::showMenu(bool adding, bool front)
                 case 13: safe->add(Rack::Type::reverb, front); break;
                 case 14: safe->add(Rack::Type::fuzz, front); break;
                 case 15: safe->add(Rack::Type::chorus, front); break;
+                case 16: safe->add(Rack::Type::phaser, front); break;
+                case 17: safe->add(Rack::Type::flanger, front); break;
                 case 12: safe->add(Rack::Type::delay, front); break;
                 case 11: safe->add(Rack::Type::eq, front); break;
                 case 10: safe->add(Rack::Type::compressor, front); break;

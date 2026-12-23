@@ -2,7 +2,7 @@
 
 PedalRack is a guitar effects rack for Windows. Run it as a standalone app with ASIO support or load it as a VST3 effect in your DAW.
 
-You can combine Neural Amp Modeler (NAM) captures, cabinet impulse responses and pedals in any order. The built-in effects include a noise gate, compressor, overdrive, distortion, fuzz, seven-band graphic EQ, chorus, analog delay and reverb.
+You can combine Neural Amp Modeler (NAM) captures, cabinet impulse responses and pedals in any order. The built-in effects include a noise gate, compressor, overdrive, distortion, fuzz, seven-band graphic EQ, chorus, phaser, flanger, analog delay and reverb.
 
 ## Getting started
 
@@ -13,6 +13,8 @@ If your guitar is plugged into the left input of your audio interface, leave Ped
 3. Use **+** at either end of the chain to add pedals. Try overdrive before the amp and reverb after the cabinet.
 
 Select a pedal to adjust its controls or move it along the chain. Click its power button to hear the difference with the pedal bypassed.
+
+Click **Tuner** to tune one string at a time. It listens to the left input before any effects. Set **A4 reference** between 400 and 480 Hz. Double-click the slider to return to 440 Hz. Turn on **Mute output** for silent tuning. Closing the tuner restores the sound.
 
 Switch to **Stereo** to process the left and right inputs separately. Each lane has its own level, pan, mute and bypass controls. **Copy A to B** gives you the same starting point on both sides.
 

@@ -39,6 +39,10 @@ if(WIN32)
 endif()
 
 target_sources(PedalRack PRIVATE
+    Source/DSP/Tuner.h
+    Source/DSP/Tuner.cpp
+    Source/UI/TunerPanel.h
+    Source/UI/TunerPanel.cpp
     Source/PluginProcessor.h
     Source/PluginProcessor.cpp
     Source/PluginEditor.h
@@ -61,6 +65,10 @@ target_sources(PedalRack PRIVATE
     Source/DSP/FuzzBlock.cpp
     Source/DSP/ChorusBlock.h
     Source/DSP/ChorusBlock.cpp
+    Source/DSP/PhaserBlock.h
+    Source/DSP/PhaserBlock.cpp
+    Source/DSP/FlangerBlock.h
+    Source/DSP/FlangerBlock.cpp
     Source/DSP/AnalogDelayBlock.h
     Source/DSP/AnalogDelayBlock.cpp
     Source/DSP/GraphicEQBlock.h

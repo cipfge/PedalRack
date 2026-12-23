@@ -36,6 +36,9 @@ static juce::AudioProcessorValueTreeState::ParameterLayout makeLayout()
     add("panB", "B Pan", -100, 100, 100, "%");
     flag("muteB", "B Mute");
     flag("bypassB", "B Bypass");
+    layout.add(std::make_unique<juce::AudioParameterInt>(
+        juce::ParameterID { "tunerReference", 1 }, "Tuner A4 Reference", 400, 480, 440,
+        juce::AudioParameterIntAttributes().withLabel("Hz")));
     return layout;
 }
 
@@ -81,6 +84,7 @@ bool PluginProcessor::isBusesLayoutSupported(const BusesLayout& layouts) const
 void PluginProcessor::prepareToPlay(double rate, int size)
 {
     rateHz.store(rate);
+    tuner.prepare(rate);
     ticksToPercent = 100.0 * rate / static_cast<double>(juce::Time::getHighResolutionTicksPerSecond());
     loadPercent.store(0);
     lastFrames.store(size);
@@ -94,7 +98,9 @@ void PluginProcessor::prepareToPlay(double rate, int size)
 void PluginProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBuffer&)
 {
     const auto start = juce::Time::getHighResolutionTicks();
+    tuner.capture(buffer);
     engine.process(buffer);
+    tuner.applyMute(buffer);
     const auto frames = buffer.getNumSamples();
     if (frames > 0)
     {
@@ -160,7 +166,7 @@ void PluginProcessor::setStateInformation(const void* data, int size)
     if (!mono.isValid())
         state.appendChild(juce::ValueTree("PARAM", { { "id", "monoInput" }, { "value", 0.0f } }), nullptr);
     for (const auto* id : { "namCalibration", "interfaceInput", "gainA", "panA", "muteA", "bypassA",
-                            "gainB", "panB", "muteB", "bypassB" })
+                            "gainB", "panB", "muteB", "bypassB", "tunerReference" })
         if (!state.getChildWithProperty("id", id).isValid())
             if (auto* param = parameters.getParameter(id))
                 param->setValueNotifyingHost(param->getDefaultValue());

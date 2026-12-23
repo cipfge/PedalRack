@@ -187,12 +187,15 @@ void RackLook::drawPedal(Graphics& g, Rectangle<int> area, PedalArt art, Colour 
     }
     for (int i = 0; i < art.knobs; ++i)
     {
-        const float x = art.knobs == 2 ? 30.0f + 44.0f * i : 22.0f + 30.0f * i;
+        const float spacing = art.knobs == 2 ? 44.0f : art.knobs == 4 ? 22.0f : 30.0f;
+        const float x = 52.0f + (i - 0.5f * (art.knobs - 1)) * spacing;
+        const float radius = art.knobs == 4 ? 9.0f : 11.0f;
+        const Rectangle<float> knob(x - radius, 27 - radius, 2 * radius, 2 * radius);
         g.setColour(Colour(0xff191919));
-        g.fillEllipse(x-11, 16, 22, 22);
+        g.fillEllipse(knob);
         g.setColour(ink);
-        g.drawEllipse(x-11, 16, 22, 22, 1.5f);
-        g.drawLine(x, 16, x, 24, 2);
+        g.drawEllipse(knob, 1.5f);
+        g.drawLine(x, 27 - radius, x, 24, 2);
     }
     g.setFont(FontOptions(20, Font::bold | Font::italic));
     g.drawText(art.label, 5, 45, 94, 26, Justification::centred);

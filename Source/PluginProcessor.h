@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Engine/Rack.h"
+#include "DSP/Tuner.h"
 
 #include <juce_audio_processors/juce_audio_processors.h>
 
@@ -41,6 +42,7 @@ public:
 
     juce::AudioProcessorValueTreeState parameters;
     AudioEngine engine;
+    Tuner tuner;
 
     const NamCalibration calibration { parameters.getRawParameterValue("namCalibration"),
                                        parameters.getRawParameterValue("interfaceInput") };
