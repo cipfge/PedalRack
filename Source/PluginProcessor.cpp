@@ -79,3 +79,59 @@ juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter()
 {
     return new PluginProcessor();
 }
+
+
+juce::String PluginProcessor::loadModel(const juce::File& file)
+{
+    try
+    {
+        auto block = std::make_unique<NamBlock>(std::filesystem::path(file.getFullPathName().toWideCharPointer()));
+        const auto status = block->status();
+        const auto rate = block->expectedRate();
+        block->setBypassed(bypassed);
+        auto& chain = engine.chain();
+        const auto result = hasModel() ? chain.replace(modelId, std::move(block), modelId)
+                                       : chain.add(std::move(block), modelId);
+        if (result != SignalChain::Result::ok)
+            return "Chain busy or full. Retry after playback resumes.";
+        indicator = status;
+        modelRate = rate;
+        modelName = file.getFileName();
+        return {};
+    }
+    catch (const std::exception& e)
+    {
+        return "Cannot load model: " + juce::String::fromUTF8(e.what());
+    }
+}
+
+bool PluginProcessor::removeModel()
+{
+    if (!hasModel() || engine.chain().remove(modelId) != SignalChain::Result::ok)
+        return false;
+    modelId = 0;
+    indicator.reset();
+    bypassed = false;
+    return true;
+}
+
+void PluginProcessor::bypassModel(bool value)
+{
+    if (engine.chain().setBypassed(modelId, value))
+        bypassed = value;
+}
+
+juce::String PluginProcessor::modelStatus() const
+{
+    if (!indicator)
+        return "No model loaded";
+    switch (indicator->load())
+    {
+        case NamBlock::Status::waiting: return modelName + " (waiting for audio)";
+        case NamBlock::Status::rateMismatch:
+            return "Dry - set device to " + juce::String(modelRate, 0) + " Hz for " + modelName;
+        case NamBlock::Status::failed: return "Dry - model failed: " + modelName;
+        case NamBlock::Status::ready: return modelName;
+    }
+    return {};
+}

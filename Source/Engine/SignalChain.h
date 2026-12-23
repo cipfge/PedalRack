@@ -12,6 +12,7 @@ public:
 
     // Control operations. A failed add leaves ownership with the caller.
     Result add(std::unique_ptr<ProcessingBlock>&&, Id& added);
+    Result replace(Id, std::unique_ptr<ProcessingBlock>, Id& added);
     Result duplicate(Id source, Id& added);
     Result remove(Id);
     Result move(Id, size_t position);
@@ -35,7 +36,7 @@ private:
     };
 
     size_t find(Id) const;
-    Result append(std::unique_ptr<ProcessingBlock>&, Id&);
+    Result append(std::unique_ptr<ProcessingBlock>&, Id&, size_t position = capacity);
     void publish(const Order&);
     bool reclaim();
 

@@ -2,8 +2,33 @@
 #include "PluginProcessor.h"
 
 PluginEditor::PluginEditor(PluginProcessor& owner)
-    : AudioProcessorEditor(owner), gateAttachment(owner.parameters, "gateEnabled", gate)
+    : AudioProcessorEditor(owner), rack(owner), gateAttachment(owner.parameters, "gateEnabled", gate)
 {
+    addAndMakeVisible(load);
+    addAndMakeVisible(remove);
+    addAndMakeVisible(bypass);
+    addAndMakeVisible(status);
+    load.onClick = [this]
+    {
+        chooser = std::make_unique<juce::FileChooser>("Choose a NAM model", juce::File(), "*.nam");
+        chooser->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
+            [safe = juce::Component::SafePointer<PluginEditor>(this)](const juce::FileChooser& dialog)
+            {
+                if (safe && dialog.getResult() != juce::File())
+                {
+                    safe->error = safe->rack.loadModel(dialog.getResult());
+                    safe->timerCallback();
+                }
+            });
+    };
+    remove.onClick = [this]
+    {
+        error = rack.removeModel() ? "" : "Chain busy. Retry after playback resumes.";
+        timerCallback();
+    };
+    bypass.onClick = [this] { rack.bypassModel(bypass.getToggleState()); };
+    timerCallback();
+    startTimerHz(4);
     addAndMakeVisible(gate);
     constexpr std::array ids { "inputGain", "gateThreshold", "gateAttack",
                                "gateRelease", "gateHysteresis", "outputGain" };
@@ -20,8 +45,20 @@ PluginEditor::PluginEditor(PluginProcessor& owner)
         attachments[i] = std::make_unique<State::SliderAttachment>(owner.parameters, ids[i], slider);
     }
     setResizable(true, true);
-    setResizeLimits(400, 340, 1600, 1000);
-    setSize(600, 400);
+    setResizeLimits(420, 410, 1600, 1000);
+    setSize(600, 470);
+}
+
+void PluginEditor::timerCallback()
+{
+    const bool settled = rack.engine.chain().collectRetired();
+    load.setEnabled(settled);
+    remove.setEnabled(settled && rack.hasModel());
+    bypass.setEnabled(rack.hasModel());
+    bypass.setToggleState(rack.modelBypassed(), juce::dontSendNotification);
+    const auto text = error.isEmpty() ? rack.modelStatus() : error;
+    status.setText(text, juce::dontSendNotification);
+    status.setTooltip(text);
 }
 
 void PluginEditor::paint(juce::Graphics& g)
@@ -36,6 +73,11 @@ void PluginEditor::resized()
 {
     auto area = getLocalBounds().reduced(18, 12);
     area.removeFromTop(42);
+    auto controls = area.removeFromTop(32);
+    load.setBounds(controls.removeFromLeft(115).reduced(3));
+    remove.setBounds(controls.removeFromRight(100).reduced(3));
+    bypass.setBounds(controls);
+    status.setBounds(area.removeFromTop(32));
     const int height = area.getHeight() / 7;
     for (size_t i = 0; i < sliders.size(); ++i)
     {

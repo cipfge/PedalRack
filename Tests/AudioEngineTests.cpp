@@ -81,6 +81,7 @@ public:
         editing();
         concurrentEdits();
         state();
+        models();
     }
 
 private:
@@ -256,6 +257,56 @@ private:
         consumer.request_stop();
         consumer.join();
         expect(!failed && audit.destroyed == 1000 && audit.wrongThread == 0);
+    }
+
+    void models()
+    {
+        beginTest("Native NAM stereo, bypass, replacement, rate changes and removal");
+        const auto directory = juce::File::getCurrentWorkingDirectory();
+        PluginProcessor processor;
+        processor.prepareToPlay(48000, 64);
+        Buffer audio(2, 129);
+        juce::MidiBuffer midi;
+        const auto run = [&]
+        {
+            fill(audio, 0.125f);
+            audio.clear(1, 0, 129);
+            processor.processBlock(audio, midi);
+        };
+        auto error = processor.loadModel(directory.getChildFile("lstm.nam"));
+        expect(error.isEmpty(), error);
+        if (error.isNotEmpty())
+            return;
+        run();
+        expect(processor.modelStatus() == "lstm.nam", processor.modelStatus());
+        expect(audio.getSample(0, 128) != 0.125f);
+        expect(audio.getSample(0, 128) != audio.getSample(1, 128));
+        NamBlock mono("lstm.nam");
+        mono.prepare({ 48000, 129, 1 });
+        Buffer reference(1, 129);
+        reference.clear();
+        mono.process(ProcessingBlock::Audio(reference));
+        for (int i = 0; i < 129; ++i)
+            expectWithinAbsoluteError(audio.getSample(1, i), reference.getSample(0, i), 0.00001f);
+        processor.bypassModel(true);
+        run();
+        expect(audio.getSample(0, 128) == 0.125f);
+        processor.bypassModel(false);
+        expect(processor.loadModel(directory.getChildFile("missing.nam")).isNotEmpty());
+        expect(processor.modelStatus() == "lstm.nam");
+        processor.prepareToPlay(44100, 64);
+        run();
+        expect(processor.modelStatus().contains("48000") && audio.getSample(0, 128) == 0.125f);
+        processor.prepareToPlay(48000, 64);
+        error = processor.loadModel(directory.getChildFile("wavenet.nam"));
+        expect(error.isEmpty(), error);
+        run();
+        expect(processor.modelStatus() == "wavenet.nam", processor.modelStatus());
+        expect(std::isfinite(audio.getSample(0, 128)) && audio.getSample(0, 128) != 0.125f);
+        expect(processor.removeModel());
+        run();
+        expect(audio.getSample(0, 128) == 0.125f && !processor.hasModel());
+        processor.releaseResources();
     }
 
     void state()

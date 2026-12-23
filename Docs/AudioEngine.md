@@ -36,3 +36,13 @@ Run from the root with Visual Studio CMake on PATH.
     ctest --test-dir Build -C Release --output-on-failure
 
 The test executable uses synthetic buffers and test-only blocks. Stress testing exercises the handoff but does not prove freedom from races or guarantee device deadlines.
+
+## Native NAM slot
+
+The editor controls one intermediate NamBlock. Use Load NAM to append or replace it, Bypass NAM to freeze its histories and pass audio through, and Remove to retire it. The model and bypass selection are session-only. Loading and prewarming are synchronous on the control path and can briefly stall the editor. A parse error keeps the previous model. A rate mismatch or DSP failure leaves the selected block dry. Replacement takes effect at the next buffer boundary without a crossfade.
+
+Use trusted mono-in/mono-out .nam files. Each host channel runs a separate float DSP with shared immutable configuration and independent histories. Fixed-rate models require matching device or DAW rates. Legacy models reporting a negative rate are assumed to use 48 kHz. There is no resampling, automatic output normalization or cabinet stage. Start at a low monitoring level.
+
+NAM Core Reset may allocate, so the real-time reset hook leaves NAM history intact. Repreparing or reloading recreates and prewarms the DSP. The adapter preallocates output scratch space and falls back to dry on a processing exception or non-finite result. Third-party model implementations have not been independently audited for callback allocations.
+
+CMake compiles the pinned core sources as an object library to retain all architecture registrations. Run CTest as above so the test process starts in External/NeuralAmpModelerCore/example_models and finds lstm.nam and wavenet.nam.

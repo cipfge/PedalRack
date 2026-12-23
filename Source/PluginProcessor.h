@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Engine/AudioEngine.h"
+#include "DSP/NamBlock.h"
 
 #include <juce_audio_processors/juce_audio_processors.h>
 
@@ -36,4 +37,19 @@ public:
 
     juce::AudioProcessorValueTreeState parameters;
     AudioEngine engine;
+
+    // Temporary editor slot. Access from the message thread only.
+    juce::String loadModel(const juce::File&);
+    bool removeModel();
+    void bypassModel(bool);
+    juce::String modelStatus() const;
+    bool hasModel() const { return modelId != 0; }
+    bool modelBypassed() const { return bypassed; }
+
+private:
+    ProcessingBlock::Id modelId = 0;
+    juce::String modelName;
+    double modelRate = 0;
+    bool bypassed = false;
+    std::shared_ptr<const NamBlock::Indicator> indicator;
 };

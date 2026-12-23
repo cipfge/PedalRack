@@ -42,12 +42,12 @@ void SignalChain::publish(const Order& order)
     }
 }
 
-SignalChain::Result SignalChain::append(std::unique_ptr<ProcessingBlock>& block, Id& added)
+SignalChain::Result SignalChain::append(std::unique_ptr<ProcessingBlock>& block, Id& added, size_t position)
 {
     auto order = orders[latest];
     if (!block)
         return Result::invalid;
-    if (order.count == capacity)
+    if (position == capacity && order.count == capacity)
         return Result::full;
 
     if (running)
@@ -57,7 +57,7 @@ SignalChain::Result SignalChain::append(std::unique_ptr<ProcessingBlock>& block,
     while (storage[slot])
         ++slot;
     storage[slot] = std::move(block);
-    order.slots[order.count++] = slot;
+    order.slots[position == capacity ? order.count++ : position] = slot;
     publish(order);
     return Result::ok;
 }
@@ -66,6 +66,15 @@ SignalChain::Result SignalChain::add(std::unique_ptr<ProcessingBlock>&& block, I
 {
     std::scoped_lock lock(control);
     return reclaim() ? append(block, added) : Result::busy;
+}
+
+SignalChain::Result SignalChain::replace(Id id, std::unique_ptr<ProcessingBlock> block, Id& added)
+{
+    std::scoped_lock lock(control);
+    if (!reclaim())
+        return Result::busy;
+    const auto position = find(id);
+    return position == capacity ? Result::invalid : append(block, added, position);
 }
 
 SignalChain::Result SignalChain::duplicate(Id source, Id& added)

@@ -1,0 +1,34 @@
+#pragma once
+
+#include "../Engine/ProcessingBlock.h"
+#include <filesystem>
+
+class NamBlock final : public ProcessingBlock
+{
+public:
+    enum class Status { waiting, ready, rateMismatch, failed };
+    using Indicator = std::atomic<Status>;
+    static_assert(Indicator::is_always_lock_free);
+
+    explicit NamBlock(const std::filesystem::path&);
+    ~NamBlock() override;
+
+    std::string_view getTypeId() const noexcept override { return "nam"; }
+    std::string_view getDisplayName() const noexcept override { return name; }
+    std::unique_ptr<ProcessingBlock> duplicate() const override;
+    void prepare(const Spec&) override;
+    void process(Audio) noexcept override;
+    // Core Reset allocates. Recreate histories only at prepare, never on a realtime reset.
+    void reset() noexcept override {}
+    double expectedRate() const noexcept;
+    std::shared_ptr<const Indicator> status() const { return indicator; }
+
+private:
+    struct Model;
+    NamBlock(std::shared_ptr<const Model>, std::string);
+    struct Render;
+    const std::shared_ptr<const Model> model;
+    const std::string name;
+    std::unique_ptr<Render> render;
+    std::shared_ptr<Indicator> indicator = std::make_shared<Indicator>(Status::waiting);
+};

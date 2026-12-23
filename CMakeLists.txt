@@ -3,6 +3,16 @@ project(PedalRack VERSION 0.1.0 LANGUAGES C CXX)
 
 add_subdirectory(External/JUCE)
 
+# The pinned core's CMake project builds command-line tools only.
+set(nam_root "${CMAKE_CURRENT_SOURCE_DIR}/External/NeuralAmpModelerCore")
+file(GLOB nam_sources CONFIGURE_DEPENDS "${nam_root}/NAM/*.cpp" "${nam_root}/NAM/wavenet/*.cpp")
+add_library(NamCore OBJECT ${nam_sources})
+target_compile_features(NamCore PRIVATE cxx_std_20)
+target_include_directories(NamCore SYSTEM PRIVATE
+    "${nam_root}" "${nam_root}/Dependencies/eigen" "${nam_root}/Dependencies/nlohmann")
+target_compile_definitions(NamCore PRIVATE NAM_SAMPLE_FLOAT NAM_ENABLE_A2_FAST NOMINMAX WIN32_LEAN_AND_MEAN)
+target_compile_options(NamCore PRIVATE $<$<CXX_COMPILER_ID:MSVC>:/bigobj>)
+
 juce_add_plugin(PedalRack
     COMPANY_NAME "PedalRack"
     PRODUCT_NAME "PedalRack"
@@ -24,10 +34,17 @@ target_sources(PedalRack PRIVATE
     Source/Engine/SignalChain.cpp
     Source/Engine/SignalChain.h
     Source/DSP/Level.h
+    Source/DSP/NamBlock.cpp
+    Source/DSP/NamBlock.h
     Source/DSP/InputBlock.cpp
     Source/DSP/InputBlock.h
     Source/DSP/OutputBlock.cpp
     Source/DSP/OutputBlock.h
+)
+
+set_source_files_properties(Source/DSP/NamBlock.cpp PROPERTIES
+    COMPILE_DEFINITIONS "NAM_SAMPLE_FLOAT;NAM_ENABLE_A2_FAST"
+    INCLUDE_DIRECTORIES "${nam_root};${nam_root}/Dependencies/eigen;${nam_root}/Dependencies/nlohmann"
 )
 
 target_compile_features(PedalRack PUBLIC cxx_std_20)
@@ -39,6 +56,8 @@ target_compile_definitions(PedalRack PUBLIC
 )
 
 target_link_libraries(PedalRack
+    # Keep every architecture's static registration in the final binaries.
+    INTERFACE $<TARGET_OBJECTS:NamCore>
     PRIVATE juce::juce_audio_utils juce::juce_dsp
     PUBLIC juce::juce_recommended_config_flags
            juce::juce_recommended_warning_flags
@@ -52,4 +71,5 @@ if(BUILD_TESTING)
     target_include_directories(PedalRackTests PRIVATE Source External/JUCE/modules)
     target_compile_definitions(PedalRackTests PRIVATE JUCE_GLOBAL_MODULE_SETTINGS_INCLUDED=1)
     add_test(NAME AudioEngine COMMAND PedalRackTests)
+    set_tests_properties(AudioEngine PROPERTIES WORKING_DIRECTORY "${nam_root}/example_models")
 endif()
