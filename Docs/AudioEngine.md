@@ -1,6 +1,6 @@
 # PedalRack audio engine
 
-The processor owns the parameter tree before the engine, keeping cached atomic references valid for the engine lifetime. The seven host parameters are serialized as PedalRack XML version 1. Unknown roots and versions are ignored. Intermediate blocks and histories are not saved.
+The processor owns the parameter tree before the engine, keeping cached atomic references valid for the engine lifetime. PedalRack XML version 2 saves the seven permanent host parameters and an ordered Chain child. JUCE Standalone uses the same processor state as the VST3 host. Version 1 restores the seven parameters with an empty chain. Unknown versions, unsupported block types, duplicate IDs and oversized chains are rejected. DSP histories are transient.
 
 | ID | Range | Default |
 | --- | --- | --- |
@@ -37,12 +37,22 @@ Run from the root with Visual Studio CMake on PATH.
 
 The test executable uses synthetic buffers and test-only blocks. Stress testing exercises the handoff but does not prove freedom from races or guarantee device deadlines.
 
-## Native NAM slot
+## Rack editing and recall
 
-The editor controls one intermediate NamBlock. Use Load NAM to append or replace it, Bypass NAM to freeze its histories and pass audio through, and Remove to retire it. The model and bypass selection are session-only. Loading and prewarming are synchronous on the control path and can briefly stall the editor. A parse error keeps the previous model. A rate mismatch or DSP failure leaves the selected block dry. Replacement takes effect at the next buffer boundary without a crossfade.
+Use + NAM or + IR to append a block. Choose a row to load a file, move the block up or down, toggle bypass, duplicate or remove it. Duplicate inserts a new independent instance immediately after the source. The 16-slot limit includes empty blocks. The editor signals non-parameter changes to the host. Intermediate parameters have no dynamic automation IDs.
+
+Each saved NAM or IR node contains a stable UUID, absolute path and bypass flag. NAM stores its Lite preference. IR stores normalization, gain and cutoffs. The host project references files without embedding them. Keep those files available at their original paths. A missing file leaves a dry slot with its path and an error. Select it and load a replacement to relink. A failed replacement keeps the last working resource. Saving during a pending load records the requested path.
+
+Rack serializes control operations and maintains the desired order. It is the only structural producer for the processor's SignalChain. The worker retries changes when an earlier snapshot is awaiting acknowledgement, including when no editor is open. Multiple edits may coalesce. A publication reuses unchanged instances by process-local DSP ID, taking ownership of prepared replacements. The persistent UUID stays the same when the DSP instance changes. Reloading state creates a new set of slots. Empty and missing NAM slots have no live DSP. IR starts dry while decoding. Audio can pass through a partially loaded rack until all resources are ready. Wait for loading to finish before rendering offline.
+
+## Native NAM blocks
+
+Each NAM slot uses Load NAM for selection or replacement. The rack worker serially parses models, prepares per-channel DSP and prewarms outside the audio and editor threads. Jobs are identified by UUID, request generation and lifecycle generation. Removing a block, reloading state or reconfiguring playback invalidates stale results. A sample-rate mismatch passes dry audio with a status message. NAM replacement and bypass switch at a processing boundary without a crossfade. Host reprepare can rebuild already-loaded DSP synchronously while audio is suspended.
+
+A2 containers with matching Lite and Full WaveNet shapes expose a quality toggle. Full is the default. Changing quality reloads the file on the worker, selects the requested submodel before publication and resets model history. Standalone single-variant files have no selector.
 
 Use trusted mono-in/mono-out .nam files. Each host channel runs a separate float DSP with shared immutable configuration and independent histories. Fixed-rate models require matching device or DAW rates. Legacy models reporting a negative rate are assumed to use 48 kHz. There is no resampling, automatic output normalization or cabinet stage. Start at a low monitoring level.
 
 NAM Core Reset may allocate, so the real-time reset hook leaves NAM history intact. Repreparing or reloading recreates and prewarms the DSP. The adapter preallocates output scratch space and falls back to dry on a processing exception or non-finite result. Third-party model implementations have not been independently audited for callback allocations.
 
-CMake compiles the pinned core sources as an object library to retain all architecture registrations. Run CTest as above so the test process starts in External/NeuralAmpModelerCore/example_models and finds lstm.nam and wavenet.nam.
+CMake compiles the pinned core sources as an object library to retain all architecture registrations. Run CTest as above so the test process starts in External/NeuralAmpModelerCore/example_models and finds lstm.nam, wavenet.nam and A2.nam.

@@ -1,0 +1,355 @@
+#include "Rack.h"
+
+Rack::Rack(AudioEngine& audio) : engine(audio), worker([this](std::stop_token stop) { work(stop); }) {}
+
+Rack::Slot* Rack::find(const Key& key)
+{
+    for (auto& slot : slots)
+        if (slot.item.key == key)
+            return &slot;
+    return nullptr;
+}
+
+void Rack::prepare(ProcessingBlock::Spec next)
+{
+    std::scoped_lock lock(mutex);
+    ++lifecycle;
+    if (running)
+        engine.stop();
+    running = false;
+    publish();
+    spec = next;
+    engine.prepare(spec);
+    running = true;
+}
+
+void Rack::stop()
+{
+    std::scoped_lock lock(mutex);
+    ++lifecycle;
+    engine.stop();
+    running = false;
+    publish();
+}
+
+void Rack::publish()
+{
+    auto& chain = engine.chain();
+    if (!dirty || !chain.collectRetired())
+        return;
+
+    std::vector<std::reference_wrapper<SignalChain::Entry>> entries;
+    entries.reserve(slots.size());
+    for (auto& slot : slots)
+    {
+        auto& entry = slot.entry;
+        if (!entry.incoming && entry.id == 0)
+            continue; // Empty or missing NAM contributes no DSP.
+        if (entry.incoming)
+        {
+            entry.incoming->setBypassed(slot.item.bypass);
+            if (running && slot.item.ir)
+                entry.incoming->prepare(spec);
+        }
+        entries.emplace_back(entry);
+    }
+
+    // Rack is the sole structural producer. The consumer cannot make a settled chain busy.
+    const bool success = chain.publishRack(entries);
+    jassert(success);
+    dirty = !success;
+}
+
+void Rack::enqueue(Slot& slot)
+{
+    slot.request = ++generation;
+    slot.item.loading = slot.item.file != juce::File();
+    slot.item.status.clear();
+}
+
+Rack::Key Rack::add(Type type)
+{
+    std::scoped_lock lock(mutex);
+    if (slots.size() >= SignalChain::capacity)
+        return {};
+    juce::ValueTree node(type == Type::ir ? "IR" : "NAM");
+    node.setProperty("id", juce::Uuid().toString(), nullptr);
+    slots.push_back(decode(node));
+    dirty = dirty || type == Type::ir;
+    publish();
+    return slots.back().item.key;
+}
+
+Rack::Key Rack::duplicate(const Key& key)
+{
+    std::scoped_lock lock(mutex);
+    auto* original = find(key);
+    if (!original || slots.size() >= SignalChain::capacity)
+        return {};
+    auto node = encode(*original);
+    node.setProperty("id", juce::Uuid().toString(), nullptr);
+    auto copy = decode(node);
+    if (!copy.item.ir)
+        enqueue(copy);
+    const auto id = copy.item.key;
+    slots.insert(slots.begin() + (original - slots.data()) + 1, std::move(copy));
+    dirty = true;
+    publish();
+    return id;
+}
+
+bool Rack::remove(const Key& key)
+{
+    std::scoped_lock lock(mutex);
+    if (!std::erase_if(slots, [&](const Slot& s) { return s.item.key == key; }))
+        return false;
+    dirty = true;
+    publish();
+    return true;
+}
+
+bool Rack::move(const Key& key, int direction)
+{
+    std::scoped_lock lock(mutex);
+    auto* slot = find(key);
+    if (!slot || (direction != 1 && direction != -1))
+        return false;
+    const auto target = static_cast<size_t>(slot - slots.data() + direction);
+    if (target >= slots.size())
+        return false;
+    std::swap(*slot, slots[target]);
+    dirty = true;
+    publish();
+    return true;
+}
+
+bool Rack::bypass(const Key& key, bool value)
+{
+    std::scoped_lock lock(mutex);
+    if (auto* slot = find(key))
+    {
+        slot->item.bypass = value;
+        if (slot->entry.id && !slot->entry.incoming)
+            engine.chain().setBypassed(slot->entry.id, value);
+        return true;
+    }
+    return false;
+}
+
+bool Rack::load(const Key& key, const juce::File& file)
+{
+    std::scoped_lock lock(mutex);
+    auto* slot = find(key);
+    if (!slot || file == juce::File())
+        return false;
+    if (slot->item.ir)
+        slot->item.ir->load(file);
+    else
+    {
+        slot->item.file = file;
+        enqueue(*slot);
+    }
+    return true;
+}
+
+bool Rack::selectLite(const Key& key, bool lite)
+{
+    std::scoped_lock lock(mutex);
+    auto* slot = find(key);
+    if (!slot || !slot->item.a2 || slot->item.loading)
+        return false;
+    slot->item.lite = lite;
+    enqueue(*slot);
+    return true;
+}
+
+std::vector<Rack::Item> Rack::items() const
+{
+    std::scoped_lock lock(mutex);
+    std::vector<Item> result;
+    for (const auto& slot : slots)
+    {
+        auto item = slot.item;
+        if (item.ir)
+        {
+            const auto state = item.ir->snapshot();
+            item.file = state.file;
+            item.loading = state.loading;
+            item.status = state.error.isEmpty() ? state.metadata : state.error + " " + state.metadata;
+        }
+        else if (item.status.isEmpty() && slot.indicator)
+        {
+            if (slot.indicator->load() == NamBlock::Status::rateMismatch)
+                item.status = "Dry - requires " + juce::String(slot.rate, 0) + " Hz";
+            if (slot.indicator->load() == NamBlock::Status::failed)
+                item.status = "Dry - processing failed";
+        }
+        if (item.status.isEmpty() && slot.entry.incoming && running)
+            item.status = "Waiting for audio: " + item.file.getFileName();
+        result.push_back(std::move(item));
+    }
+    return result;
+}
+
+void Rack::work(std::stop_token stop)
+{
+    while (!stop.stop_requested())
+    {
+        {
+            std::unique_lock lock(mutex);
+            if (dirty)
+                publish();
+            else
+                engine.chain().collectRetired();
+            if (running)
+                for (auto& slot : slots)
+                    if (!slot.item.ir && slot.item.loading)
+                    {
+                        loadNext(lock, slot);
+                        break;
+                    }
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+}
+
+void Rack::loadNext(std::unique_lock<std::mutex>& lock, Slot& source)
+{
+    const auto request = source.request;
+    const auto item = source.item;
+    const auto epoch = lifecycle;
+    const auto config = spec;
+    lock.unlock();
+    std::unique_ptr<NamBlock> model;
+    juce::String error;
+    try
+    {
+        model = std::make_unique<NamBlock>(
+            std::filesystem::path(item.file.getFullPathName().toWideCharPointer()), item.lite);
+        model->prepare(config);
+        if (model->status()->load() == NamBlock::Status::failed)
+            error = "Cannot prepare model";
+    }
+    catch (const std::exception& e)
+    {
+        error = "Cannot load " + item.file.getFileName() + ": " + juce::String::fromUTF8(e.what());
+    }
+    lock.lock();
+    auto* slot = find(item.key);
+    if (!slot || slot->request != request || epoch != lifecycle)
+        return;
+    if (error.isNotEmpty())
+    {
+        slot->item.status = error;
+        slot->item.loading = false;
+        if (slot->indicator)
+        {
+            slot->item.file = slot->activeFile;
+            slot->item.lite = slot->activeLite;
+        }
+        return;
+    }
+    slot->item.loading = false;
+    slot->item.a2 = model->supportsA2();
+    slot->item.lite = item.lite && slot->item.a2;
+    slot->activeLite = slot->item.lite;
+    slot->activeFile = item.file;
+    slot->indicator = model->status();
+    slot->rate = model->expectedRate();
+    slot->entry = { model->getInstanceId(), std::move(model) };
+    dirty = true;
+    publish();
+}
+
+
+juce::ValueTree Rack::encode(const Slot& slot)
+{
+    const auto& item = slot.item;
+    juce::ValueTree node(item.ir ? "IR" : "NAM");
+    node.setProperty("id", item.key, nullptr);
+    node.setProperty("bypass", item.bypass, nullptr);
+    if (item.ir)
+    {
+        const auto state = item.ir->snapshot();
+        node.setProperty("path", state.file.getFullPathName(), nullptr);
+        node.setProperty("normalize", state.normalise, nullptr);
+        node.setProperty("gain", item.ir->gainDb.load(), nullptr);
+        node.setProperty("low", item.ir->lowCut.load(), nullptr);
+        node.setProperty("high", item.ir->highCut.load(), nullptr);
+    }
+    else
+    {
+        node.setProperty("path", item.file.getFullPathName(), nullptr);
+        node.setProperty("lite", item.lite, nullptr);
+    }
+    return node;
+}
+
+Rack::Slot Rack::decode(const juce::ValueTree& node)
+{
+    Slot slot;
+    auto& item = slot.item;
+    item.key = node["id"].toString();
+    item.bypass = static_cast<bool>(node["bypass"]);
+    const auto path = node["path"].toString();
+    if (path.isNotEmpty())
+        item.file = juce::File(path);
+    if (node.hasType("NAM"))
+        item.lite = static_cast<bool>(node["lite"]);
+    else
+    {
+        item.type = Type::ir;
+        auto block = std::make_unique<IRBlock>();
+        item.ir = block->controls;
+        const auto bounded = [&](const char* property, float low, float high)
+        {
+            const float value = static_cast<float>(node[property]);
+            return std::isfinite(value) ? std::clamp(value, low, high) : 0.0f;
+        };
+        item.ir->gainDb = bounded("gain", -60, 24);
+        const auto low = bounded("low", 0, 1000);
+        const auto high = bounded("high", 0, 20000);
+        item.ir->lowCut = low >= 20 ? low : 0;
+        item.ir->highCut = high >= 1000 ? high : 0;
+        item.ir->normalise(static_cast<bool>(node["normalize"]));
+        if (item.file != juce::File())
+            item.ir->load(item.file);
+        slot.entry = { block->getInstanceId(), std::move(block) };
+    }
+    return slot;
+}
+
+juce::ValueTree Rack::save() const
+{
+    std::scoped_lock lock(mutex);
+    juce::ValueTree tree("Chain");
+    for (const auto& slot : slots)
+        tree.appendChild(encode(slot), nullptr);
+    return tree;
+}
+
+bool Rack::restore(const juce::ValueTree& tree)
+{
+    if (!tree.hasType("Chain") || tree.getNumChildren() > static_cast<int>(SignalChain::capacity))
+        return false;
+    std::vector<Slot> next;
+    for (const auto node : tree)
+    {
+        const auto key = node["id"].toString();
+        const auto path = node["path"].toString();
+        if ((!node.hasType("NAM") && !node.hasType("IR")) || key.isEmpty()
+            || (path.isNotEmpty() && !juce::File::isAbsolutePath(path))
+            || std::any_of(next.begin(), next.end(), [&](const Slot& s) { return s.item.key == key; }))
+            return false;
+        next.push_back(decode(node));
+    }
+    std::scoped_lock lock(mutex);
+    ++lifecycle;
+    slots = std::move(next);
+    for (auto& slot : slots)
+        if (!slot.item.ir)
+            enqueue(slot);
+    dirty = true;
+    publish();
+    return true;
+}

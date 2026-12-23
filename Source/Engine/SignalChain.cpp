@@ -208,3 +208,39 @@ void SignalChain::reset() noexcept
     for (size_t i = 0; i < order.count; ++i)
         storage[order.slots[i]]->reset();
 }
+
+bool SignalChain::publishRack(const std::vector<std::reference_wrapper<Entry>>& entries)
+{
+    std::scoped_lock lock(control);
+    if (entries.size() > capacity || !reclaim())
+        return false;
+
+    // Validate the whole order before taking ownership of any incoming block.
+    Order next;
+    for (Entry& entry : entries)
+    {
+        if (!entry.incoming)
+        {
+            const auto index = find(entry.id);
+            if (index >= capacity)
+                return false;
+            next.slots[next.count] = orders[latest].slots[index];
+        }
+        ++next.count;
+    }
+    size_t available = 0;
+    for (size_t i = 0; i < entries.size(); ++i)
+    {
+        auto& entry = entries[i].get();
+        if (entry.incoming)
+        {
+            while (storage[available])
+                ++available;
+            entry.id = entry.incoming->getInstanceId();
+            storage[available] = std::move(entry.incoming);
+            next.slots[i] = available++;
+        }
+    }
+    publish(next);
+    return true;
+}

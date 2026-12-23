@@ -11,6 +11,13 @@ public:
     enum class Result { ok, busy, full, invalid };
 
     // Control operations. A failed add leaves ownership with the caller.
+    // Each entry either reuses a live ID or contributes an already prepared instance.
+    struct Entry
+    {
+        Id id = 0;
+        std::unique_ptr<ProcessingBlock> incoming;
+    };
+    bool publishRack(const std::vector<std::reference_wrapper<Entry>>&);
     Result add(std::unique_ptr<ProcessingBlock>&&, Id& added);
     Result replace(Id, std::unique_ptr<ProcessingBlock>, Id& added);
     Result duplicate(Id source, Id& added);

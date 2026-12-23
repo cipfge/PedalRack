@@ -2,7 +2,7 @@
 
 Use **+ IR** to append an empty block, select it in the list and choose **Load WAV**. The order line shows the serial path. **Up** moves the selection towards Input and **Down** towards Output, including across NAM. The list numbers refer to editor slots. They can change after removal. Each block keeps its own instance ID, parameters, decoded audio and processing histories. The chain limit is 16 intermediate blocks including NAM.
 
-IR settings and files are session-only. They have no host automation IDs. The editor displays the filename, original channel count, sample rate, bit depth, frame count and duration. File selection captures a weak handle to the selected block, so changing selection or deleting a block during a file dialog cannot redirect the load.
+The processor saves IR settings and absolute file paths in rack state version 2. They have no host automation IDs. The editor displays the filename, original channel count, sample rate, bit depth, frame count and duration. File selection captures the selected block's UUID and a safe editor pointer, so changing selection or deleting a block during a file dialog cannot redirect the load.
 
 ## Audio
 

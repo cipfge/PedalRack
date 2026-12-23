@@ -273,12 +273,19 @@ private:
             audio.clear(1, 0, 129);
             processor.processBlock(audio, midi);
         };
-        auto error = processor.loadModel(directory.getChildFile("lstm.nam"));
-        expect(error.isEmpty(), error);
-        if (error.isNotEmpty())
-            return;
+        auto& rack = processor.rack;
+        const auto key = rack.add(Rack::Type::nam);
+        const auto load = [&](const char* filename)
+        {
+            expect(rack.load(key, directory.getChildFile(filename)));
+            for (int i = 0; i < 5000 && rack.items()[0].loading; ++i)
+                juce::Thread::sleep(2);
+            const auto item = rack.items()[0];
+            expect(!item.loading);
+            return item;
+        };
+        expect(load("lstm.nam").status.isEmpty());
         run();
-        expect(processor.modelStatus() == "lstm.nam", processor.modelStatus());
         expect(audio.getSample(0, 128) != 0.125f);
         expect(audio.getSample(0, 128) != audio.getSample(1, 128));
         NamBlock mono("lstm.nam");
@@ -288,24 +295,24 @@ private:
         mono.process(ProcessingBlock::Audio(reference));
         for (int i = 0; i < 129; ++i)
             expectWithinAbsoluteError(audio.getSample(1, i), reference.getSample(0, i), 0.00001f);
-        processor.bypassModel(true);
+        rack.bypass(key, true);
         run();
         expect(audio.getSample(0, 128) == 0.125f);
-        processor.bypassModel(false);
-        expect(processor.loadModel(directory.getChildFile("missing.nam")).isNotEmpty());
-        expect(processor.modelStatus() == "lstm.nam");
+        rack.bypass(key, false);
+        expect(load("missing.nam").status.isNotEmpty());
+        expect(rack.items()[0].file.getFileName() == "lstm.nam");
+        expect(load("lstm.nam").status.isEmpty());
         processor.prepareToPlay(44100, 64);
         run();
-        expect(processor.modelStatus().contains("48000") && audio.getSample(0, 128) == 0.125f);
+        expect(rack.items()[0].status.contains("48000") && audio.getSample(0, 128) == 0.125f);
         processor.prepareToPlay(48000, 64);
-        error = processor.loadModel(directory.getChildFile("wavenet.nam"));
-        expect(error.isEmpty(), error);
+        const auto wave = load("wavenet.nam");
+        expect(wave.status.isEmpty() && wave.file.getFileName() == "wavenet.nam", wave.status);
         run();
-        expect(processor.modelStatus() == "wavenet.nam", processor.modelStatus());
         expect(std::isfinite(audio.getSample(0, 128)) && audio.getSample(0, 128) != 0.125f);
-        expect(processor.removeModel());
+        expect(rack.remove(key));
         run();
-        expect(audio.getSample(0, 128) == 0.125f && !processor.hasModel());
+        expect(audio.getSample(0, 128) == 0.125f && rack.items().empty());
         processor.releaseResources();
     }
 
@@ -333,6 +340,20 @@ private:
         source.getStateInformation(data);
         restored.setStateInformation(data.getData(), static_cast<int>(data.getSize()));
         expect(restored.parameters.getParameter("gateEnabled")->getValue() == 0.0f);
+        beginTest("Legacy parameter-only state and unsupported versions");
+        auto legacy = source.parameters.copyState();
+        legacy.setProperty("version", 1, nullptr);
+        restored.rack.add(Rack::Type::nam);
+        juce::AudioProcessor::copyXmlToBinary(*legacy.createXml(), data);
+        restored.setStateInformation(data.getData(), static_cast<int>(data.getSize()));
+        expect(restored.rack.items().empty());
+        expectWithinAbsoluteError(restored.parameters.getParameter("inputGain")->getValue(),
+                                  source.parameters.getParameter("inputGain")->getValue(), 0.0001f);
+        const auto key = restored.rack.add(Rack::Type::ir);
+        legacy.setProperty("version", 999, nullptr);
+        juce::AudioProcessor::copyXmlToBinary(*legacy.createXml(), data);
+        restored.setStateInformation(data.getData(), static_cast<int>(data.getSize()));
+        expect(restored.rack.items().size() == 1 && restored.rack.items()[0].key == key);
         source.releaseResources();
     }
 };

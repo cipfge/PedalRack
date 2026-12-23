@@ -71,6 +71,7 @@ public:
         replacement(mono.getFile());
         filters(mono.getFile());
         chain(mono.getFile());
+        persistence(mono.getFile());
     }
 
 private:
@@ -271,6 +272,119 @@ private:
         expect(amplitude(16000) < 0.01f);
     }
 
+    bool ready(PluginProcessor& processor, size_t count)
+    {
+        juce::MidiBuffer midi;
+        Buffer b(2, 64);
+        for (int i = 0; i < 5000; ++i)
+        {
+            b.clear();
+            processor.processBlock(b, midi);
+            const auto items = processor.rack.items();
+            if (processor.engine.chain().orderIds().size() == count
+                && std::none_of(items.begin(), items.end(), [](const auto& item) { return item.loading; }))
+                return true;
+            juce::Thread::sleep(2);
+        }
+        return false;
+    }
+
+    void persistence(const juce::File& wav)
+    {
+        beginTest("Save, destroy and restore two NAM instances and an IR");
+        const auto directory = juce::File::getCurrentWorkingDirectory();
+        juce::MemoryBlock data;
+        juce::String first, second, cabinet;
+        const auto render = [](PluginProcessor& p)
+        {
+            p.prepareToPlay(48000, 64);
+            Buffer b(2, 256);
+            constant(b, 0.125f);
+            juce::MidiBuffer midi;
+            p.processBlock(b, midi);
+            return b.getSample(0, 255);
+        };
+        float expected = 0;
+        {
+            PluginProcessor source;
+            source.prepareToPlay(48000, 64);
+            auto& rack = source.rack;
+            first = rack.add(Rack::Type::nam);
+            rack.load(first, directory.getChildFile("lstm.nam"));
+            cabinet = rack.add(Rack::Type::ir);
+            rack.load(cabinet, wav);
+            auto controls = rack.items().back().ir;
+            controls->gainDb = -3;
+            controls->lowCut = 75;
+            controls->highCut = 7500;
+            controls->normalise(true);
+            second = rack.duplicate(first);
+            expect(second.isNotEmpty() && first != second);
+            expect(rack.move(second, 1) && rack.move(second, -1));
+            expect(ready(source, 3));
+            expected = render(source);
+            expect(std::isfinite(expected) && expected != 0.125f);
+            source.getStateInformation(data);
+        }
+        PluginProcessor restored;
+        restored.setStateInformation(data.getData(), static_cast<int>(data.getSize()));
+        restored.prepareToPlay(48000, 64);
+        expect(ready(restored, 3));
+        auto& rack = restored.rack;
+        const auto rows = rack.items();
+        expect(rows.size() == 3);
+        if (rows.size() != 3 || !rows[2].ir)
+        {
+            expect(false);
+            return;
+        }
+        expect(rows[0].key == first && rows[1].key == second && rows[2].key == cabinet);
+        expect(rows[0].file == rows[1].file && rows[2].file == wav);
+        expect(rows[2].ir->gainDb == -3 && rows[2].ir->lowCut == 75 && rows[2].ir->highCut == 7500);
+        expect(rows[2].ir->snapshot().normalise);
+        expectWithinAbsoluteError(render(restored), expected, 0.00001f);
+        const auto other = rack.duplicate(cabinet);
+        expect(ready(restored, 4));
+        auto clone = rack.items().back().ir;
+        clone->gainDb = 5;
+        expect(rows[2].ir->gainDb == -3 && other != cabinet);
+        expect(rack.bypass(first, true) && rack.bypass(other, true));
+        restored.getStateInformation(data);
+        restored.setStateInformation(data.getData(), static_cast<int>(data.getSize()));
+        expect(ready(restored, 4));
+        expect(rack.items()[0].bypass && !rack.items()[1].bypass && rack.items()[3].bypass);
+
+        beginTest("Missing files, relinking, discarded jobs and A2 mode restoration");
+        auto tree = rack.save();
+        tree.getChild(0).setProperty("path", directory.getChildFile("missing.nam").getFullPathName(), nullptr);
+        tree.getChild(2).setProperty("path", directory.getChildFile("missing.wav").getFullPathName(), nullptr);
+        expect(rack.restore(tree) && ready(restored, 3));
+        expect(rack.items()[0].status.isNotEmpty() && rack.items()[2].status.isNotEmpty());
+        expect(rack.save().getChild(2)["path"].toString().endsWith("missing.wav"));
+        rack.load(cabinet, wav);
+        rack.load(first, directory.getChildFile("A2.nam"));
+        expect(ready(restored, 4));
+        expect(rack.items()[0].a2 && !rack.items()[0].lite);
+        expect(rack.bypass(first, false));
+        const auto fullOutput = render(restored);
+        expect(rack.selectLite(first, true));
+        expect(ready(restored, 4) && rack.items()[0].lite);
+        const auto liteOutput = render(restored);
+        expect(std::isfinite(liteOutput) && std::abs(liteOutput - fullOutput) > 1.0e-8f);
+        restored.getStateInformation(data);
+        restored.setStateInformation(data.getData(), static_cast<int>(data.getSize()));
+        expect(ready(restored, 4) && rack.items()[0].lite && rack.items()[0].a2);
+        expectWithinAbsoluteError(render(restored), liteOutput, 0.00001f);
+        rack.load(second, directory.getChildFile("A2.nam"));
+        expect(rack.remove(second));
+        expect(ready(restored, 3));
+        auto bad = rack.save();
+        bad.appendChild(bad.getChild(0).createCopy(), nullptr);
+        expect(!rack.restore(bad) && rack.items().size() == 3);
+        std::unique_ptr<juce::AudioProcessorEditor> editor(restored.createEditor());
+        expect(editor != nullptr);
+    }
+
     void chain(const juce::File& mono)
     {
         beginTest("Multiple instances, NAM ordering, tail reporting and removal while loading");
@@ -286,8 +400,8 @@ private:
         };
         for (int i = 0; i < 2; ++i)
         {
-            expect(processor.addIR());
-            auto controls = processor.irSlots.back().controls;
+            expect(processor.rack.add(Rack::Type::ir).isNotEmpty());
+            auto controls = processor.rack.items().back().ir;
             controls->load(mono);
             expect(waitForWorker(*controls));
             run();
@@ -295,24 +409,28 @@ private:
         expectWithinAbsoluteError(run(), 0.025f, 0.00001f);
         expect(processor.getLatencySamples() == 0);
         expectWithinAbsoluteError(processor.getTailLengthSeconds(), 1022.0 / 48000, 0.000001);
-        expect(processor.removeIR(1));
+        expect(processor.rack.remove(processor.rack.items()[1].key));
         run();
         const auto file = juce::File::getCurrentWorkingDirectory().getChildFile("lstm.nam");
-        expect(processor.loadModel(file).isEmpty());
+        const auto nam = processor.rack.add(Rack::Type::nam);
+        expect(processor.rack.load(nam, file));
+        for (int i = 0; i < 5000 && processor.rack.items().back().loading; ++i)
+            juce::Thread::sleep(2);
+        expect(!processor.rack.items().back().loading);
         const auto before = run();
-        expect(processor.moveIR(0, 1));
+        expect(processor.rack.move(processor.rack.items()[0].key, 1));
         const auto after = run();
         expect(std::isfinite(before) && std::isfinite(after) && std::abs(before - after) > 0.000001f);
-        expect(processor.removeModel());
+        expect(processor.rack.remove(nam));
         run();
         for (int i = 0; i < 10; ++i)
         {
-            std::weak_ptr<IRControls> weak = processor.irSlots[0].controls;
-            processor.irSlots[0].controls->load(mono);
-            expect(processor.removeIR(0));
+            std::weak_ptr<IRControls> weak = processor.rack.items()[0].ir;
+            processor.rack.items()[0].ir->load(mono);
+            expect(processor.rack.remove(processor.rack.items()[0].key));
             run();
             expect(processor.engine.chain().collectRetired() && weak.expired());
-            expect(processor.addIR());
+            expect(processor.rack.add(Rack::Type::ir).isNotEmpty());
             run();
         }
         processor.releaseResources();

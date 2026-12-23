@@ -29,6 +29,8 @@ target_sources(PedalRack PRIVATE
     Source/PluginEditor.h
     Source/PluginEditor.cpp
     Source/Engine/AudioEngine.cpp
+    Source/Engine/Rack.cpp
+    Source/Engine/Rack.h
     Source/Engine/AudioEngine.h
     Source/Engine/ProcessingBlock.h
     Source/Engine/SignalChain.cpp

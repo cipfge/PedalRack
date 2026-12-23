@@ -1,8 +1,6 @@
 #pragma once
 
-#include "Engine/AudioEngine.h"
-#include "DSP/NamBlock.h"
-#include "DSP/IRBlock.h"
+#include "Engine/Rack.h"
 
 #include <juce_audio_processors/juce_audio_processors.h>
 
@@ -18,7 +16,7 @@ public:
     double getTailLengthSeconds() const override { return engine.tailSeconds(); }
 
     void prepareToPlay(double, int) override;
-    void releaseResources() override { engine.stop(); }
+    void releaseResources() override { rack.stop(); }
     void reset() override { engine.reset(); }
     bool isBusesLayoutSupported(const BusesLayout&) const override;
     using AudioProcessor::processBlock;
@@ -39,29 +37,5 @@ public:
     juce::AudioProcessorValueTreeState parameters;
     AudioEngine engine;
 
-    // Temporary editor slot. Access from the message thread only.
-    juce::String loadModel(const juce::File&);
-    bool removeModel();
-    void bypassModel(bool);
-    juce::String modelStatus() const;
-    bool hasModel() const { return modelId != 0; }
-    bool modelBypassed() const { return bypassed; }
-
-    struct IRSlot
-    {
-        ProcessingBlock::Id id;
-        std::shared_ptr<IRControls> controls;
-        bool bypassed = false;
-    };
-    bool addIR();
-    bool removeIR(size_t);
-    bool moveIR(size_t, int direction);
-    std::vector<IRSlot> irSlots;
-
-private:
-    ProcessingBlock::Id modelId = 0;
-    juce::String modelName;
-    double modelRate = 0;
-    bool bypassed = false;
-    std::shared_ptr<const NamBlock::Indicator> indicator;
+    Rack rack { engine };
 };

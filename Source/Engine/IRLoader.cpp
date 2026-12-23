@@ -170,8 +170,11 @@ void IRLoader::update()
         state.error = juce::String::fromUTF8(e.what());
         state.readFile = false;
         state.loading = false;
-        state.file = cached ? cached->file : juce::File();
-        state.normalise = normalised;
+        if (cached)
+        {
+            state.file = cached->file;
+            state.normalise = normalised;
+        }
         completed = request.generation;
     }
 }

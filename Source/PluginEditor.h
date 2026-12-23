@@ -2,6 +2,8 @@
 
 #include <juce_audio_processors/juce_audio_processors.h>
 
+#include "Engine/Rack.h"
+
 class PluginProcessor;
 
 class PluginEditor final : public juce::AudioProcessorEditor, private juce::Timer
@@ -13,18 +15,20 @@ public:
 
 private:
     void timerCallback() override;
-    PluginProcessor& rack;
-    juce::TextButton load { "Load NAM" }, remove { "Remove" };
-    juce::ToggleButton bypass { "Bypass NAM" };
-    juce::Label status;
-    juce::String error;
-    std::unique_ptr<juce::FileChooser> chooser;
-    void setupIR();
-    void selectIR(int index);
-    void refreshIR(bool settled);
+    void setupChain();
+    void refresh();
+    void changed();
+    PluginProcessor& owner;
+    Rack& rack;
+    Rack::Key selected;
+    std::shared_ptr<IRControls> ir;
+    std::vector<Rack::Item> rows;
+    juce::StringArray displayed;
     juce::ComboBox instances;
-    juce::TextButton addIR { "+ IR" }, deleteIR { "Remove" }, up { "Up" }, down { "Down" }, wav { "Load WAV" };
-    juce::ToggleButton normalise { "Normalize" }, bypassIR { "Bypass IR" };
+    juce::TextButton addNam { "+ NAM" }, addIR { "+ IR" }, remove { "Remove" }, copy { "Duplicate" },
+                     up { "Up" }, down { "Down" }, load { "Load file" };
+    juce::ToggleButton bypass { "Bypass" }, normalise { "Normalize" }, lite { "A2 Lite" };
+    std::unique_ptr<juce::FileChooser> chooser;
     juce::Label info, orderLabel;
     std::array<juce::Slider, 3> irSliders;
     std::array<juce::Label, 3> irLabels;

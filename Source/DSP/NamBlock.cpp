@@ -4,6 +4,8 @@
  #pragma warning(disable: 4100 4244 4305)
 #endif
 #include <NAM/get_dsp.h>
+#include <NAM/container.h>
+#include <NAM/wavenet/a2_fast.h>
 #ifdef _MSC_VER
  #pragma warning(pop)
 #endif
@@ -17,11 +19,25 @@ struct NamBlock::Model
         auto probe = nam::get_dsp(path, data, { false });
         if (!probe || probe->NumInputChannels() != 1 || probe->NumOutputChannels() != 1)
             throw std::runtime_error("A mono input/output NAM model is required.");
+        if (data.architecture == "SlimmableContainer")
+        {
+            const auto& models = data.config.at("submodels");
+            const auto matches = [&](size_t index, int expected)
+            {
+                const auto& child = models.at(index).at("model");
+                int channels = 0;
+                return child.at("architecture") == "WaveNet"
+                    && nam::wavenet::a2_fast::is_a2_shape(child.at("config"), &channels)
+                    && channels == expected;
+            };
+            a2 = models.size() == 2 && matches(0, 3) && matches(1, 8);
+        }
         rate = probe->SupportsArbitrarySampleRate() ? 0.0 : probe->GetExpectedSampleRate();
         if (rate < 0)
             rate = 48000.0;
     }
 
+    bool a2 = false;
     nam::dspData data;
     double rate = 0;
 };
@@ -32,23 +48,25 @@ struct NamBlock::Render
     juce::AudioBuffer<float> output;
 };
 
-NamBlock::NamBlock(const std::filesystem::path& path)
-    : NamBlock(std::make_shared<Model>(path), juce::String(path.filename().wstring().c_str()).toStdString())
+NamBlock::NamBlock(const std::filesystem::path& path, bool useLite)
+    : NamBlock(std::make_shared<Model>(path), juce::String(path.filename().wstring().c_str()).toStdString(), useLite)
 {
 }
 
-NamBlock::NamBlock(std::shared_ptr<const Model> source, std::string label)
-    : model(std::move(source)), name(std::move(label))
+NamBlock::NamBlock(std::shared_ptr<const Model> source, std::string label, bool useLite)
+    : model(std::move(source)), name(std::move(label)), lite(useLite && model->a2)
 {
 }
 
 NamBlock::~NamBlock() = default;
 
+bool NamBlock::supportsA2() const noexcept { return model->a2; }
+
 double NamBlock::expectedRate() const noexcept { return model->rate; }
 
 std::unique_ptr<ProcessingBlock> NamBlock::duplicate() const
 {
-    return std::unique_ptr<ProcessingBlock>(new NamBlock(model, name));
+    return std::unique_ptr<ProcessingBlock>(new NamBlock(model, name, lite));
 }
 
 void NamBlock::prepare(const Spec& spec)
@@ -72,6 +90,8 @@ void NamBlock::prepare(const Spec& spec)
             if (!dsp)
                 throw std::runtime_error("Cannot instantiate NAM model");
             dsp->Reset(spec.sampleRate, size);
+            if (lite)
+                dynamic_cast<nam::container::ContainerModel&>(*dsp).SetSlimmableSize(0.0);
             prepared->channels.push_back(std::move(dsp));
         }
         render = std::move(prepared);

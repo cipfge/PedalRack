@@ -1,0 +1,66 @@
+#pragma once
+
+#include <juce_data_structures/juce_data_structures.h>
+
+#include "AudioEngine.h"
+#include "../DSP/NamBlock.h"
+#include "../DSP/IRBlock.h"
+
+// Control-side configuration. The audio callback only sees SignalChain's published order.
+class Rack
+{
+public:
+    enum class Type { nam, ir };
+    using Key = juce::String;
+    struct Item
+    {
+        Key key;
+        Type type = Type::nam;
+        juce::File file;
+        bool bypass = false, lite = false, a2 = false, loading = false;
+        juce::String status;
+        std::shared_ptr<IRControls> ir;
+    };
+
+    explicit Rack(AudioEngine&);
+    void prepare(ProcessingBlock::Spec);
+    void stop();
+    std::vector<Item> items() const;
+    Key add(Type);
+    Key duplicate(const Key&);
+    bool remove(const Key&);
+    bool move(const Key&, int direction);
+    bool bypass(const Key&, bool);
+    bool load(const Key&, const juce::File&);
+    bool selectLite(const Key&, bool);
+    juce::ValueTree save() const;
+    bool restore(const juce::ValueTree&);
+
+private:
+    struct Slot
+    {
+        Item item;
+        SignalChain::Entry entry;
+        uint64_t request = 0;
+        juce::File activeFile;
+        bool activeLite = false;
+        double rate = 0;
+        std::shared_ptr<const NamBlock::Indicator> indicator;
+    };
+
+    Slot* find(const Key&);
+    static juce::ValueTree encode(const Slot&);
+    static Slot decode(const juce::ValueTree&);
+    void enqueue(Slot&);
+    void publish();
+    void work(std::stop_token);
+    void loadNext(std::unique_lock<std::mutex>&, Slot&);
+
+    AudioEngine& engine;
+    mutable std::mutex mutex;
+    std::vector<Slot> slots;
+    ProcessingBlock::Spec spec {};
+    bool running = false, dirty = false;
+    uint64_t generation = 0, lifecycle = 0;
+    std::jthread worker;
+};
