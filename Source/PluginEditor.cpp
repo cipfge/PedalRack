@@ -832,12 +832,6 @@ void PluginEditor::View::drawDual(Graphics& g)
                 g.drawEllipse(plus.toFloat(), 1.5f);
                 text(g, "+", plus, 25);
             }
-        if (count == 0)
-        {
-            g.setColour(Colour(0xff171b1e));
-            g.fillRoundedRectangle(329, static_cast<float>(cy - 18), 260, 36, 6);
-            text(g, "Dry  /  Add a block", { 329, cy - 18, 260, 36 }, 16, RackLook::muted);
-        }
         for (int c = 0; c < 4 && offset + c < count; ++c)
         {
             const auto& item = items[static_cast<size_t>(offset + c)];

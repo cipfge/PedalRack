@@ -1128,8 +1128,12 @@ int main(int argc, char** argv)
         if (output.createDirectory().failed())
             return 1;
         processor.parameters.getParameter("monoInput")->setValueNotifyingHost(1);
-        for (const auto* panel : { "input", "nam", "ir", "od", "dist", "comp", "eq", "reverb", "fuzz", "chorus", "delay", "dual" })
+        for (const auto* panel : { "empty-dual", "input", "nam", "ir", "od", "dist", "comp", "eq", "reverb", "fuzz", "chorus", "delay", "dual" })
         {
+            if (std::string_view(panel) == "empty-dual")
+                processor.parameters.getParameter("monoInput")->setValueNotifyingHost(0);
+            if (std::string_view(panel) == "input")
+                processor.parameters.getParameter("monoInput")->setValueNotifyingHost(1);
             if (std::string_view(panel) == "nam")
                 processor.rack.add(Rack::Type::nam);
             if (std::string_view(panel) == "ir")
