@@ -67,17 +67,17 @@ void Rack::enqueue(Slot& slot)
     slot.item.status.clear();
 }
 
-Rack::Key Rack::add(Type type)
+Rack::Key Rack::add(Type type, bool front)
 {
     std::scoped_lock lock(mutex);
     if (slots.size() >= SignalChain::capacity)
         return {};
     juce::ValueTree node(type == Type::ir ? "IR" : "NAM");
     node.setProperty("id", juce::Uuid().toString(), nullptr);
-    slots.push_back(decode(node));
+    const auto inserted = slots.insert(front ? slots.begin() : slots.end(), decode(node));
     dirty = dirty || type == Type::ir;
     publish();
-    return slots.back().item.key;
+    return inserted->item.key;
 }
 
 Rack::Key Rack::duplicate(const Key& key)

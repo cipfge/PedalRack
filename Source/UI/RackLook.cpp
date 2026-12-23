@@ -1,0 +1,82 @@
+#include "RackLook.h"
+
+using namespace juce;
+
+RackLook::RackLook()
+{
+    setColour(TextButton::textColourOffId, Colours::white);
+    setColour(Slider::textBoxTextColourId, Colours::white);
+    setColour(Slider::textBoxBackgroundColourId, Colour(0xff111417));
+    setColour(Slider::textBoxOutlineColourId, line);
+    setColour(PopupMenu::backgroundColourId, Colour(0xff171b20));
+    setColour(PopupMenu::highlightedBackgroundColourId, Colour(0xff145259));
+}
+
+Font RackLook::getTextButtonFont(TextButton&, int)
+{
+    return Font(FontOptions(16.0f, Font::bold));
+}
+
+void RackLook::drawButtonBackground(Graphics& g, Button& button, const Colour&, bool over, bool down)
+{
+    const auto box = button.getLocalBounds().toFloat().reduced(1);
+    g.setColour(down ? Colour(0xff115660) : over ? Colour(0xff30383e) : Colour(0xff1a1f24));
+    g.fillRoundedRectangle(box, 6);
+    g.setColour(over ? cyan : line);
+    g.drawRoundedRectangle(box, 6, 1.2f);
+}
+
+void RackLook::power(Graphics& g, Point<float> p, bool enabled)
+{
+    g.setColour(enabled ? cyan : muted);
+    Path arc;
+    arc.addCentredArc(p.x, p.y, 8, 8, 0, 0.65f, MathConstants<float>::twoPi - 0.65f, true);
+    g.strokePath(arc, PathStrokeType(2, PathStrokeType::curved, PathStrokeType::rounded));
+    g.drawLine(p.x, p.y - 10, p.x, p.y, 2);
+}
+
+void RackLook::drawToggleButton(Graphics& g, ToggleButton& button, bool over, bool)
+{
+    const bool on = button.getToggleState();
+    const float y = button.getHeight() * 0.5f;
+    const auto box = Rectangle<float>(1, y - 11, 46, 22);
+    g.setColour(Colours::black);
+    g.fillRoundedRectangle(box, 11);
+    g.setColour(on || over ? cyan : muted);
+    g.drawRoundedRectangle(box, 11, 1.5f);
+    g.setColour(on ? cyan : muted);
+    g.fillEllipse(on ? 28.0f : 4.0f, y - 8, 16, 16);
+    g.setColour(Colours::white);
+    g.setFont(FontOptions(16, Font::bold));
+    g.drawText(button.getButtonText(), button.getLocalBounds().withTrimmedLeft(58), Justification::centredLeft);
+}
+
+void RackLook::drawRotarySlider(Graphics& g, int x, int y, int w, int h, float value,
+                                float start, float end, Slider& slider)
+{
+    const float cx = x + w * 0.5f, cy = y + h * 0.5f;
+    const float radius = std::min(w, h) * 0.46f;
+    const float angle = start + value * (end - start);
+    auto circle = [=](float r) { return Rectangle<float>(cx - r, cy - r, 2*r, 2*r); };
+    auto arc = [&](float finish, Colour colour)
+    {
+        Path p;
+        p.addCentredArc(cx, cy, radius, radius, 0, start, finish, true);
+        g.setColour(colour);
+        g.strokePath(p, PathStrokeType(5, PathStrokeType::curved, PathStrokeType::rounded));
+    };
+    g.setColour(Colours::black.withAlpha(0.55f));
+    g.fillEllipse(circle(radius * 0.89f).translated(0, 5));
+    arc(end, Colour(0xff40474d));
+    arc(angle, slider.isMouseOverOrDragging() ? Colours::white : cyan);
+    const float r = radius * 0.85f;
+    g.setGradientFill(ColourGradient(Colour(0xff727980), cx, cy-r, Colour(0xff090b0d), cx, cy+r, false));
+    g.fillEllipse(circle(r));
+    g.setGradientFill(ColourGradient(Colour(0xff363b40), cx-r, cy-r, Colour(0xff0a0c0e), cx+r, cy+r, false));
+    g.fillEllipse(circle(r-2));
+    g.setColour(Colours::black.withAlpha(0.22f));
+    for (float ring = 3; ring < r-2; ring += 2)
+        g.drawEllipse(circle(ring), 0.6f);
+    g.setColour(Colours::white);
+    g.drawLine(Line<float>::fromStartAndAngle({ cx, cy }, r-4, angle).withShortenedStart(r*0.52f), 3.5f);
+}

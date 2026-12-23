@@ -1,111 +1,153 @@
 #include "PluginEditor.h"
 #include "PluginProcessor.h"
+#include <RackArt.h>
 
-PluginEditor::PluginEditor(PluginProcessor& processorRef)
-    : AudioProcessorEditor(processorRef), owner(processorRef), rack(owner.rack),
-      gateAttachment(owner.parameters, "gateEnabled", gate)
+using namespace juce;
+
+namespace
 {
-    setupChain();
-    refresh();
-    startTimerHz(8);
-    addAndMakeVisible(gate);
-    constexpr std::array ids { "inputGain", "gateThreshold", "gateAttack",
-                               "gateRelease", "gateHysteresis", "outputGain" };
-    for (size_t i = 0; i < ids.size(); ++i)
+constexpr int designWidth = 1120, designHeight = 700;
+constexpr auto inputKey = "input";
+constexpr auto outputKey = "output";
+
+void text(Graphics& g, const String& s, Rectangle<int> area, float size,
+          Colour colour = Colours::white, int alignment = Justification::centred, int style = Font::bold)
+{
+    g.setColour(colour);
+    g.setFont(FontOptions(size, style));
+    g.drawText(s, area, alignment, true);
+}
+
+void knob(Slider& s)
+{
+    s.setSliderStyle(Slider::RotaryHorizontalVerticalDrag);
+    s.setRotaryParameters(3.93f, 8.64f, true);
+    s.setTextBoxStyle(Slider::TextBoxBelow, false, 112, 28);
+    s.setMouseDragSensitivity(190);
+}
+}
+
+class PluginEditor::View final : public Component, private Timer, public FileDragAndDropTarget
+{
+public:
+    explicit View(PluginProcessor&);
+    ~View() override { stopTimer(); setLookAndFeel(nullptr); }
+    void paint(Graphics&) override;
+    void mouseMove(const MouseEvent& e) override
     {
-        auto* parameter = owner.parameters.getParameter(ids[i]);
-        labels[i].setText(parameter->getName(64), juce::dontSendNotification);
-        addAndMakeVisible(labels[i]);
-        auto& slider = sliders[i];
-        slider.setSliderStyle(juce::Slider::LinearHorizontal);
-        slider.setTextBoxStyle(juce::Slider::TextBoxRight, false, 100, 24);
-        slider.setTextValueSuffix(" " + parameter->getLabel());
-        addAndMakeVisible(slider);
-        attachments[i] = std::make_unique<State::SliderAttachment>(owner.parameters, ids[i], slider);
+        const auto i = slotAt(e.getPosition());
+        const bool meter = e.x < 115 || e.x >= 1005;
+        const bool slot = i >= 0 || addBox(true).contains(e.getPosition())
+                                 || addBox(false).contains(e.getPosition());
+        setMouseCursor(e.y >= 60 && e.y <= 325 && (meter || slot) ? MouseCursor::PointingHandCursor
+                                                                : MouseCursor::NormalCursor);
     }
+    void mouseDown(const MouseEvent&) override;
+    void mouseDrag(const MouseEvent&) override;
+    void mouseUp(const MouseEvent&) override;
+    void mouseDoubleClick(const MouseEvent&) override;
+    bool isInterestedInFileDrag(const StringArray&) override;
+    void filesDropped(const StringArray&, int, int) override;
+
+private:
+    void timerCallback() override;
+    void refresh();
+    void changed();
+    void select(const Rack::Key&);
+    void add(Rack::Type, bool front = false);
+    void showMenu(bool adding, bool front = false);
+    Rectangle<int> addBox(bool front) const
+    {
+        if (rows.size() >= SignalChain::capacity)
+            return {};
+        return { front ? 130 : 926, 142, 64, 64 };
+    }
+    int tileCount() const { return rows.empty() ? 2 : std::min(4, static_cast<int>(rows.size())); }
+    void drawMeters(Graphics&, int, bool);
+    void drawChain(Graphics&);
+    void drawPanel(Graphics&);
+    int slotAt(Point<int>) const;
+    int index() const;
+    Rectangle<int> tile(int) const;
+    Rectangle<int> powerBox(int) const;
+
+    RackLook look;
+    PluginProcessor& owner;
+    Rack& rack;
+    Rack::Key selected, dragging;
+    std::shared_ptr<IRControls> ir;
+    std::vector<Rack::Item> rows;
+    Image amp, cabinet;
+    int first = 0, drop = -1, tick = 0;
+    std::array<float, 4> levels {};
+    TextButton remove { "Remove" }, copy { "Duplicate" },
+               up { "Move left" }, down { "Move right" }, load, prev { "<" }, next { ">" };
+    ToggleButton mono { "Mono (L)" }, enabled, normalise { "Normalize" }, lite { "Use A2 Lite" }, gate { "Noise gate" };
+    std::unique_ptr<FileChooser> chooser;
+    Label info, diagnostics;
+    std::array<Slider, 3> irSliders;
+    std::array<Slider, 6> sliders;
+    using State = AudioProcessorValueTreeState;
+    std::array<std::unique_ptr<State::SliderAttachment>, 6> attachments;
+    State::ButtonAttachment gateAttachment, monoAttachment;
+};
+
+PluginEditor::PluginEditor(PluginProcessor& p)
+    : AudioProcessorEditor(p), view(std::make_unique<View>(p))
+{
+    addAndMakeVisible(*view);
     setResizable(true, true);
-    setResizeLimits(570, 600, 1600, 1000);
-    setSize(710, 640);
+    setResizeLimits(800, 500, 2016, 1260);
+    getConstrainer()->setFixedAspectRatio(1.6);
+    setSize(designWidth, designHeight);
 }
 
-void PluginEditor::timerCallback()
-{
-    refresh();
-}
-
-void PluginEditor::changed()
-{
-    owner.updateHostDisplay(juce::AudioProcessorListener::ChangeDetails().withNonParameterStateChanged(true));
-    refresh();
-}
-
-void PluginEditor::paint(juce::Graphics& g)
-{
-    g.fillAll(juce::Colour(0xff191c21));
-    g.setColour(juce::Colours::white);
-    g.setFont(26.0f);
-    g.drawText(JucePlugin_Name, getLocalBounds().removeFromTop(52), juce::Justification::centred);
-}
+PluginEditor::~PluginEditor() = default;
 
 void PluginEditor::resized()
 {
-    auto area = getLocalBounds().reduced(18, 12);
-    area.removeFromTop(42);
-    diagnostics.setBounds(area.removeFromBottom(24));
-    orderLabel.setBounds(area.removeFromTop(25));
-    auto rowIR = area.removeFromTop(34);
-    addNam.setBounds(rowIR.removeFromLeft(80).reduced(2));
-    addIR.setBounds(rowIR.removeFromLeft(60).reduced(2));
-    instances.setBounds(rowIR.reduced(2));
-    rowIR = area.removeFromTop(34);
-    for (auto* button : { &load, &up, &down, &copy, &remove })
-        button->setBounds(rowIR.removeFromLeft(100).reduced(2));
-    rowIR = area.removeFromTop(30);
-    bypass.setBounds(rowIR.removeFromLeft(120));
-    normalise.setBounds(rowIR.removeFromLeft(135));
-    lite.setBounds(rowIR);
-    info.setBounds(area.removeFromTop(38));
-    for (size_t i = 0; i < irSliders.size(); ++i)
-    {
-        auto row = area.removeFromTop(29);
-        irLabels[i].setBounds(row.removeFromLeft(135));
-        irSliders[i].setBounds(row);
-    }
-    const int height = area.getHeight() / 7;
-    for (size_t i = 0; i < sliders.size(); ++i)
-    {
-        if (i == 1)
-            gate.setBounds(area.removeFromTop(height));
-        auto row = area.removeFromTop(height);
-        labels[i].setBounds(row.removeFromLeft(135));
-        sliders[i].setBounds(row);
-    }
+    view->setTransform(AffineTransform::scale(getWidth() / static_cast<float>(designWidth),
+                                              getHeight() / static_cast<float>(designHeight)));
 }
 
-void PluginEditor::setupChain()
+PluginEditor::View::View(PluginProcessor& p)
+    : owner(p), rack(p.rack), amp(ImageCache::getFromMemory(RackArt::NAM_png, RackArt::NAM_pngSize)),
+      cabinet(ImageCache::getFromMemory(RackArt::IR_png, RackArt::IR_pngSize)),
+      gateAttachment(owner.parameters, "gateEnabled", gate),
+      monoAttachment(owner.parameters, "monoInput", mono)
 {
-    addAndMakeVisible(instances);
-    addAndMakeVisible(orderLabel);
+    setSize(designWidth, designHeight);
+    setOpaque(true);
+    setLookAndFeel(&look);
+    for (auto* b : { &remove, &copy, &up, &down, &load, &prev, &next })
+        addAndMakeVisible(b);
+    for (auto* b : { &enabled, &normalise, &lite, &gate })
+        addAndMakeVisible(b);
     addAndMakeVisible(info);
     addAndMakeVisible(diagnostics);
-    for (auto* button : { &addNam, &addIR, &remove, &copy, &up, &down, &load })
-        addAndMakeVisible(button);
-    for (auto* button : { &bypass, &normalise, &lite })
-        addAndMakeVisible(button);
-    instances.onChange = [this]
+    info.setColour(Label::textColourId, RackLook::muted);
+    info.setFont(FontOptions(15));
+    diagnostics.setFont(FontOptions(16));
+    diagnostics.setBounds(20, 659, 910, 37);
+    prev.setBounds(116, 281, 35, 33);
+    next.setBounds(969, 281, 35, 33);
+    enabled.setBounds(30, 341, 50, 42);
+    mono.setBounds(966, 8, 145, 40);
+    addChildComponent(mono);
+    gate.setBounds(878, 342, 190, 40);
+    int left = 639;
+    for (auto* b : { &up, &down, &copy, &remove })
     {
-        const auto i = static_cast<size_t>(instances.getSelectedItemIndex());
-        if (i < rows.size())
-            selected = rows[i].key;
-        refresh();
-    };
-    addNam.onClick = [this] { selected = rack.add(Rack::Type::nam); changed(); };
-    addIR.onClick = [this] { selected = rack.add(Rack::Type::ir); changed(); };
-    remove.onClick = [this] { rack.remove(selected); changed(); };
-    copy.onClick = [this] { selected = rack.duplicate(selected); changed(); };
-    up.onClick = [this] { rack.move(selected, -1); changed(); };
-    down.onClick = [this] { rack.move(selected, 1); changed(); };
-    bypass.onClick = [this] { rack.bypass(selected, bypass.getToggleState()); changed(); };
+        b->setBounds(left, 345, 108, 34);
+        left += 115;
+    }
+    prev.onClick = [this] { first = std::max(0, first - 1); refresh(); };
+    next.onClick = [this] { ++first; refresh(); };
+    remove.onClick = [this] { rack.remove(selected); selected.clear(); changed(); };
+    copy.onClick = [this] { select(rack.duplicate(selected)); changed(); };
+    up.onClick = [this] { rack.move(selected, -1); select(selected); changed(); };
+    down.onClick = [this] { rack.move(selected, 1); select(selected); changed(); };
+    enabled.onClick = [this] { rack.bypass(selected, !enabled.getToggleState()); changed(); };
     lite.onClick = [this] { rack.selectLite(selected, lite.getToggleState()); changed(); };
     normalise.onClick = [this]
     {
@@ -115,24 +157,34 @@ void PluginEditor::setupChain()
     };
     load.onClick = [this]
     {
-        chooser = std::make_unique<juce::FileChooser>(ir ? "Choose an impulse response" : "Choose a NAM model",
-                                                       juce::File(), ir ? "*.wav" : "*.nam");
-        chooser->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
-            [safe = juce::Component::SafePointer<PluginEditor>(this), key = selected](const juce::FileChooser& dialog)
+        chooser = std::make_unique<FileChooser>(ir ? "Choose an impulse response" : "Choose a NAM model",
+                                                File(), ir ? "*.wav" : "*.nam");
+        chooser->launchAsync(FileBrowserComponent::openMode | FileBrowserComponent::canSelectFiles,
+            [safe = SafePointer<View>(this), key = selected](const FileChooser& dialog)
             {
                 if (safe && safe->rack.load(key, dialog.getResult()))
                     safe->changed();
             });
     };
-    constexpr std::array names { "IR gain", "Low-cut", "High-cut" };
+    constexpr std::array ids { "inputGain", "gateThreshold", "gateAttack",
+                               "gateRelease", "gateHysteresis", "outputGain" };
+    for (size_t i = 0; i < ids.size(); ++i)
+    {
+        auto& slider = sliders[i];
+        addAndMakeVisible(slider);
+        knob(slider);
+        const auto* param = owner.parameters.getParameter(ids[i]);
+        slider.setTextValueSuffix(" " + param->getLabel());
+        slider.setBounds(i == 5 ? 480 : 48 + static_cast<int>(i) * 216, 444, 160, 181);
+        attachments[i] = std::make_unique<State::SliderAttachment>(owner.parameters, ids[i], slider);
+    }
     for (size_t i = 0; i < irSliders.size(); ++i)
     {
         auto& slider = irSliders[i];
         addAndMakeVisible(slider);
-        addAndMakeVisible(irLabels[i]);
-        irLabels[i].setText(names[i], juce::dontSendNotification);
-        slider.setSliderStyle(juce::Slider::LinearHorizontal);
-        slider.setTextBoxStyle(juce::Slider::TextBoxRight, false, 100, 24);
+        knob(slider);
+        slider.setBounds(i == 0 ? 923 : i == 1 ? 583 : 753, 444, 148, 181);
+        slider.setDoubleClickReturnValue(true, 0);
         if (i == 0)
         {
             slider.setRange(-60, 24, 0.1);
@@ -147,6 +199,7 @@ void PluginEditor::setupChain()
                 return v < minimum ? juce::String("Off") : juce::String(static_cast<int>(v)) + " Hz";
             };
         }
+        slider.updateText();
         slider.onValueChange = [this, i]
         {
             if (!ir)
@@ -159,80 +212,435 @@ void PluginEditor::setupChain()
             changed();
         };
     }
+    enabled.setTitle("Block enabled");
+    enabled.setTooltip("Enable or bypass the selected block");
+    refresh();
+    timerCallback();
+    startTimerHz(30);
 }
 
-void PluginEditor::refresh()
+int PluginEditor::View::index() const
+{
+    const auto it = std::find_if(rows.begin(), rows.end(), [&](const auto& r) { return r.key == selected; });
+    return it == rows.end() ? -1 : static_cast<int>(it - rows.begin());
+}
+
+Rectangle<int> PluginEditor::View::tile(int i) const
+{
+    const int count = tileCount();
+    const int step = std::min(310, 720 / count);
+    return { 560 - step * count / 2 + step * (i - first) + 10, 78, step - 20, 183 };
+}
+
+Rectangle<int> PluginEditor::View::powerBox(int i) const
+{
+    const auto area = tile(i);
+    const auto right = rows[static_cast<size_t>(i)].ir ? area.getCentreX() + 92 : area.getRight();
+    return { right - 34, 84, 30, 30 };
+}
+
+int PluginEditor::View::slotAt(Point<int> pos) const
+{
+    for (int i = first; i < first + tileCount(); ++i)
+        if (tile(i).withHeight(237).contains(pos))
+            return i;
+    return -1;
+}
+
+void PluginEditor::View::select(const Rack::Key& key)
+{
+    selected = key;
+    rows = rack.items();
+    const int i = index();
+    if (i >= 0)
+        first = std::clamp(first, std::max(0, i - 3), i);
+    refresh();
+}
+
+void PluginEditor::View::add(Rack::Type type, bool front)
+{
+    if (const auto key = rack.add(type, front); key.isNotEmpty())
+    {
+        select(key);
+        changed();
+    }
+}
+
+void PluginEditor::View::changed()
+{
+    owner.updateHostDisplay(AudioProcessorListener::ChangeDetails().withNonParameterStateChanged(true));
+    refresh();
+}
+
+void PluginEditor::View::timerCallback()
+{
+    for (size_t i = 0; i < levels.size(); ++i)
+    {
+        const auto peak = i < 2 ? owner.engine.inputPeak(i) : owner.engine.outputPeak(i - 2);
+        levels[i] = std::max(peak, levels[i] * 0.88f);
+    }
+    repaint(0, 60, 115, 265);
+    repaint(1005, 60, 115, 265);
+    if (selected == outputKey)
+        repaint(258, 462, 604, 110);
+    if (++tick == 6)
+    {
+        tick = 0;
+        refresh();
+    }
+}
+
+void PluginEditor::View::refresh()
 {
     rows = rack.items();
-    const auto hz = owner.hostRate();
-    const auto latency = owner.getLatencySamples();
-    juce::String stats = juce::String(hz, 0) + " Hz   |   " + juce::String(owner.lastBufferSize())
-        + " frames   |   DSP " + juce::String(owner.processingLoad(), 1) + "%   |   "
-        + juce::String(latency) + " samples (" + juce::String(1000.0 * latency / std::max(1.0, hz), 2) + " ms)";
-    if (owner.engine.isRestoring())
-        stats = "Muted during recall - wait, relink or bypass missing files";
-    diagnostics.setText(stats, juce::dontSendNotification);
-    const auto count = static_cast<int>(rows.size());
-    const bool space = rows.size() < SignalChain::capacity;
-    juce::String path = "Input";
-    int index = 0;
-    juce::StringArray names;
-    for (int i = 0; i < count; ++i)
+    const int count = static_cast<int>(rows.size());
+    first = std::clamp(first, 0, std::max(0, count - 4));
+    if (selected != inputKey && selected != outputKey && index() < 0)
     {
-        const auto& row = rows[static_cast<size_t>(i)];
-        if (row.key == selected)
-            index = i;
-        const juce::String kind = row.ir ? "IR" : "NAM";
-        path += " > " + kind + (row.a2 ? (row.lite ? " Lite" : " Full") : "") + (row.bypass ? " (off)" : "");
-        names.add(juce::String(i + 1) + ". " + kind + "   " + row.file.getFileName());
+        selected = rows.empty() ? Rack::Key(inputKey) : rows.back().key;
+        first = std::max(0, count - 4);
     }
-    if (names != displayed)
-    {
-        displayed = names;
-        instances.clear(juce::dontSendNotification);
-        instances.addItemList(names, 1);
-    }
-    instances.setSelectedItemIndex(count ? index : -1, juce::dontSendNotification);
-    orderLabel.setText(path + " > Output", juce::dontSendNotification);
-    orderLabel.setTooltip(orderLabel.getText());
-    const auto* row = count ? &rows[static_cast<size_t>(index)] : nullptr;
-    selected = row ? row->key : Rack::Key {};
+    const auto i = index();
+    const auto* row = i >= 0 ? &rows[static_cast<size_t>(i)] : nullptr;
     ir = row ? row->ir : nullptr;
-    addIR.setEnabled(space);
-    addNam.setEnabled(space);
-    remove.setEnabled(row != nullptr);
-    copy.setEnabled(row && space);
-    up.setEnabled(index > 0);
-    down.setEnabled(index + 1 < count);
-    load.setEnabled(row != nullptr);
-    load.setButtonText(ir ? "Load WAV" : "Load NAM");
-    bypass.setEnabled(row != nullptr);
-    bypass.setToggleState(row && row->bypass, juce::dontSendNotification);
+    const bool space = rows.size() < SignalChain::capacity;
+    prev.setVisible(first > 0);
+    next.setVisible(first + 4 < count);
+    for (auto* b : { &load, &up, &down, &remove, &copy })
+        b->setVisible(row != nullptr);
+    up.setEnabled(i > 0);
+    down.setEnabled(i + 1 < count);
+    copy.setEnabled(space);
+    enabled.setVisible(row != nullptr);
+    enabled.setToggleState(row && !row->bypass, dontSendNotification);
     normalise.setVisible(ir != nullptr);
-    normalise.setToggleState(ir && ir->snapshot().normalise, juce::dontSendNotification);
+    normalise.setBounds(274, 560, 185, 36);
+    normalise.setToggleState(ir && ir->snapshot().normalise, dontSendNotification);
     lite.setVisible(row && row->a2);
     lite.setEnabled(row && !row->loading);
-    lite.setToggleState(row && row->lite, juce::dontSendNotification);
-    lite.setButtonText(row && row->lite ? "A2 Lite" : "A2 Full (check for Lite)");
-    juce::String text = "Add a NAM or IR block";
+    lite.setToggleState(row && row->lite, dontSendNotification);
+    lite.setBounds(554, 558, 210, 38);
+    mono.setVisible(owner.getTotalNumInputChannels() == 2);
+    gate.setVisible(selected == inputKey);
+    for (size_t n = 0; n < sliders.size(); ++n)
+        sliders[n].setVisible(n == 5 ? selected == outputKey : selected == inputKey);
+    for (size_t n = 0; n < irSliders.size(); ++n)
+    {
+        auto& slider = irSliders[n];
+        slider.setVisible(ir != nullptr);
+        if (ir && !slider.isMouseButtonDown())
+            slider.setValue(n == 0 ? ir->gainDb.load() : n == 1 ? ir->lowCut.load() : ir->highCut.load(),
+                            dontSendNotification);
+    }
+    info.setVisible(row != nullptr);
     if (row)
     {
-        text = row->file == juce::File() ? "No file loaded" : row->file.getFileName();
-        if (row->status.isNotEmpty())
-            text = row->status;
+        const auto filename = row->file.getFileName();
+        load.setBounds(ir ? 270 : 550, 453, ir ? 270 : 490, 44);
+        load.setButtonText(filename.isEmpty() ? (ir ? "Load WAV..." : "Load NAM...") : filename);
+        load.setTooltip(row->file.getFullPathName());
+        info.setBounds(ir ? 270 : 550, 501, ir ? 276 : 490, 53);
+        auto detail = row->status;
+        if (ir && filename.isNotEmpty() && detail.startsWith(filename + " | "))
+            detail = detail.substring(filename.length() + 3);
+        if (detail.isEmpty())
+            detail = filename.isEmpty() ? (ir ? "Drop a WAV file here" : "Drop a .nam file here") : "Model ready";
         if (row->loading)
-            text = "Loading " + row->file.getFileName();
+            detail = "Loading...";
+        info.setText(detail, dontSendNotification);
+        info.setTooltip(detail);
     }
-    info.setText(text, juce::dontSendNotification);
-    info.setTooltip(text + (row ? "\n" + row->file.getFullPathName() : ""));
-    for (size_t i = 0; i < irSliders.size(); ++i)
+    const auto hz = owner.hostRate();
+    const auto latency = owner.getLatencySamples();
+    auto stats = String(hz / 1000, 1) + " kHz     |     " + String(owner.lastBufferSize())
+        + " samples     |     " + String(1000.0 * latency / std::max(1.0, hz), 2)
+        + " ms  (" + String(latency) + " samples)";
+    if (owner.engine.isRestoring())
+        stats = "Muted during recall - wait, relink or bypass missing files";
+    diagnostics.setText(stats, dontSendNotification);
+    repaint();
+}
+
+void PluginEditor::View::drawMeters(Graphics& g, int x, bool input)
+{
+    const bool active = selected == (input ? inputKey : outputKey);
+    g.setColour(Colour(0xff101418));
+    g.fillRoundedRectangle(x + 4.0f, 72, 96, 238, 9);
+    g.setColour(active ? RackLook::cyan : RackLook::line);
+    g.drawRoundedRectangle(x + 4.0f, 72, 96, 238, 9, 1.3f);
+    text(g, input ? "INPUT" : "OUTPUT", { x, 80, 104, 24 }, 17, active ? RackLook::cyan : Colours::white);
+    for (int db : { 0, -6, -12, -18, -24, -36, -48, -60 })
+        text(g, String(db), { x + 7, 103 - db * 168 / 60, 30, 14 }, 12, RackLook::muted, Justification::centredRight);
+    for (int c = 0; c < 2; ++c)
     {
-        irSliders[i].setEnabled(ir != nullptr);
-        irLabels[i].setEnabled(ir != nullptr);
-        if (!irSliders[i].isMouseButtonDown())
+        const int px = x + 45 + c * 20;
+        const auto level = Decibels::gainToDecibels(levels[static_cast<size_t>(c + (input ? 0 : 2))]);
+        for (int j = 0; j < 30; ++j)
         {
-            const float value = !ir ? 0 : i == 0 ? ir->gainDb.load() : i == 1 ? ir->lowCut.load() : ir->highCut.load();
-            irSliders[i].setValue(value, juce::dontSendNotification);
+            const auto colour = j == 29 ? Colour(0xffff5654) : j >= 26 ? Colour(0xffffc542) : Colour(0xff66ee50);
+            g.setColour(level >= -58 + j*2 ? colour : Colour(0xff24302e));
+            g.fillRoundedRectangle(static_cast<float>(px), 273 - j * 5.6f, 15, 4.2f, 1);
         }
+        text(g, c ? "R" : "L", { px - 3, 282, 20, 19 }, 13, RackLook::muted);
+    }
+}
+
+void PluginEditor::View::drawChain(Graphics& g)
+{
+    g.setColour(Colour(0xff353b40));
+    for (int x = 120; x < 1000; x += 16)
+        for (int y = 70; y < 320; y += 16)
+            g.fillRect(x, y, 1, 1);
+    g.setColour(Colour(0xff89949b));
+    g.drawHorizontalLine(174, 100, 1020);
+    drawMeters(g, 9, true);
+    drawMeters(g, 1007, false);
+    for (bool front : { true, false })
+    {
+        const auto plus = addBox(front);
+        if (plus.isEmpty())
+            continue;
+        g.setColour(Colour(0xff121619));
+        g.fillRoundedRectangle(plus.toFloat(), 10);
+        g.setColour(RackLook::muted);
+        Path outline, dashed;
+        outline.addRoundedRectangle(plus.toFloat(), 10);
+        const float dashes[] { 7, 6 };
+        PathStrokeType(1.6f).createDashedStroke(dashed, outline, dashes, 2);
+        g.fillPath(dashed);
+        text(g, "+", plus, 48, RackLook::muted);
+    }
+    for (int i = first; i < first + tileCount(); ++i)
+    {
+        const auto box = tile(i);
+        const auto cx = box.getCentreX();
+        const auto* item = rows.empty() ? nullptr : &rows[static_cast<size_t>(i)];
+        const bool cab = item ? item->ir != nullptr : i == 1;
+        const bool active = item && item->key == selected;
+        const auto art = cab ? box.withSizeKeepingCentre(std::min(184, box.getWidth()), 183) : box;
+        if (active || drop == i)
+        {
+            g.setColour(RackLook::cyan.withAlpha(drop == i ? 0.26f : 0.06f));
+            g.fillRoundedRectangle(art.toFloat(), 10);
+            g.setColour(RackLook::cyan);
+            g.drawRoundedRectangle(art.toFloat(), 10, 2.5f);
+        }
+        g.setOpacity(item && item->bypass ? 0.32f : 1.0f);
+        g.drawImageWithin(cab ? cabinet : amp, cx - art.getWidth()/2 + 5, 84, art.getWidth()-10, 171,
+                          RectanglePlacement::centred);
+        g.setOpacity(1);
+        if (item)
+        {
+            const auto power = powerBox(i);
+            g.setColour(Colour(0xff101417));
+            g.fillRoundedRectangle(power.toFloat(), 6);
+            g.setColour(item->bypass ? RackLook::line : RackLook::cyan);
+            g.drawRoundedRectangle(power.toFloat(), 6, 1.4f);
+            RackLook::power(g, power.getCentre().toFloat(), !item->bypass);
+        }
+        const String label = cab ? "IR" : "NAM";
+        text(g, label, { cx-78, 265, 156, 25 }, 21,
+             active || !item ? RackLook::cyan : Colours::white);
+        if (item)
+        {
+            auto sub = item->file.getFileNameWithoutExtension();
+            if (item->a2)
+                sub = (item->lite ? "Lite / " : "Full / ") + sub;
+            text(g, item->loading ? "Loading..." : sub, box.withY(291).withHeight(19), 14, RackLook::muted);
+        }
+    }
+}
+
+void PluginEditor::View::drawPanel(Graphics& g)
+{
+    g.setGradientFill(ColourGradient(Colour(0xff22272c), 0, 330, Colour(0xff101316), 0, 650, false));
+    g.fillRoundedRectangle(8, 330, 1104, 321, 10);
+    g.setColour(RackLook::line);
+    g.drawRoundedRectangle(8, 330, 1104, 321, 10, 1.5f);
+    g.drawHorizontalLine(393, 24, 1096);
+    const bool input = selected == inputKey, output = selected == outputKey;
+    if (input || output)
+    {
+        text(g, input ? "INPUT" : "OUTPUT", { 32, 336, 300, 50 }, 24, Colours::white, Justification::centredLeft);
+        constexpr std::array names { "Input Gain", "Threshold", "Attack", "Release", "Hysteresis", "Output Gain" };
+        for (size_t i = 0; i < sliders.size(); ++i)
+            if (sliders[i].isVisible())
+                text(g, names[i], sliders[i].getBounds().withY(405).withHeight(36), 19);
+        if (input)
+        {
+            g.setColour(RackLook::line);
+            g.drawVerticalLine(237, 412, 625);
+        }
+        else
+        {
+            for (int c = 0; c < 2; ++c)
+            {
+                const int x = c == 0 ? 264 : 706;
+                const auto db = Decibels::gainToDecibels(levels[static_cast<size_t>(c + 2)]);
+                text(g, c ? "RIGHT PEAK" : "LEFT PEAK", { x, 466, 150, 25 }, 15, RackLook::muted);
+                text(g, Decibels::toString(db, 1, -60.0f), { x, 497, 150, 47 }, 30,
+                     db >= 0 ? Colour(0xffff5654) : RackLook::cyan);
+            }
+        }
+        return;
+    }
+    text(g, ir ? "CABINET IR" : "NAM CAPTURE", { 102, 335, 388, 52 }, 24, Colours::white, Justification::centredLeft);
+    g.setColour(RackLook::line);
+    g.drawVerticalLine(89, 346, 376);
+    g.drawVerticalLine(ir ? 249 : 515, 415, 627);
+    if (ir)
+    {
+        g.drawImageWithin(cabinet, 18, 409, 224, 225, RectanglePlacement::centred);
+        text(g, "IMPULSE RESPONSE", { 276, 415, 260, 30 }, 15, RackLook::muted, Justification::centredLeft);
+        g.setColour(RackLook::line);
+        g.drawVerticalLine(561, 415, 627);
+        constexpr std::array names { "Level", "Low Cut", "High Cut" };
+        for (size_t i = 0; i < irSliders.size(); ++i)
+            text(g, names[i], irSliders[i].getBounds().withY(405).withHeight(36), 20);
+    }
+    else
+    {
+        g.drawImageWithin(amp, 24, 403, 478, 236, RectanglePlacement::centred);
+        text(g, "NEURAL AMP MODELER", { 555, 415, 400, 30 }, 15, RackLook::muted, Justification::centredLeft);
+        if (!lite.isVisible())
+            text(g, "Mono model  /  Independent stereo processing", { 555, 562, 450, 30 }, 16,
+                 RackLook::muted, Justification::centredLeft, Font::plain);
+    }
+}
+
+void PluginEditor::View::paint(Graphics& g)
+{
+    g.setImageResamplingQuality(Graphics::highResamplingQuality);
+    g.fillAll(Colour(0xff0c0f12));
+    g.setColour(Colour(0xff161a1e));
+    g.fillRect(0, 0, designWidth, 56);
+    g.setColour(RackLook::line);
+    g.drawHorizontalLine(56, 0, designWidth);
+    text(g, "PEDALRACK", { 24, 2, 230, 50 }, 32, Colours::white, Justification::centredLeft, Font::bold | Font::italic);
+    text(g, rows.empty() ? "Drop a NAM or WAV file to start" : "Signal Chain", { 300, 2, 520, 50 }, 20);
+    text(g, mono.isVisible() ? "Stereo" : "Mono input", { 849, 8, mono.isVisible() ? 105 : 246, 40 },
+         16, Colours::white, Justification::centredRight);
+    drawChain(g);
+    drawPanel(g);
+    text(g, "DSP   " + String(owner.processingLoad(), 1) + "%", { 914, 659, 180, 37 }, 17,
+         RackLook::cyan, Justification::centredRight);
+}
+
+void PluginEditor::View::showMenu(bool adding, bool front)
+{
+    PopupMenu menu;
+    if (adding)
+    {
+        menu.addItem(1, "NAM Capture");
+        menu.addItem(2, "Cabinet IR");
+    }
+    else
+    {
+        menu.addItem(3, "Load file...");
+        menu.addItem(4, "Duplicate", copy.isEnabled());
+        menu.addItem(5, "Move left", up.isEnabled());
+        menu.addItem(6, "Move right", down.isEnabled());
+        menu.addSeparator();
+        menu.addItem(7, "Remove");
+    }
+    menu.showMenuAsync(PopupMenu::Options().withTargetComponent(this).withMousePosition(),
+        [safe = SafePointer<View>(this), key = selected, front](int id)
+        {
+            if (!safe || key != safe->selected)
+                return;
+            switch (id)
+            {
+                case 1: safe->add(Rack::Type::nam, front); break;
+                case 2: safe->add(Rack::Type::ir, front); break;
+                case 3: safe->load.triggerClick(); break;
+                case 4: safe->copy.triggerClick(); break;
+                case 5: safe->up.triggerClick(); break;
+                case 6: safe->down.triggerClick(); break;
+                case 7: safe->remove.triggerClick(); break;
+                default: break;
+            }
+        });
+}
+
+void PluginEditor::View::mouseDown(const MouseEvent& e)
+{
+    dragging.clear();
+    if (e.y < 60 || e.y > 325)
+        return;
+    if (e.x < 115 || e.x >= 1005)
+        return select(e.x < 115 ? inputKey : outputKey);
+    for (bool front : { true, false })
+        if (addBox(front).contains(e.getPosition()))
+            return showMenu(true, front);
+    const auto i = slotAt(e.getPosition());
+    if (i < 0)
+        return;
+    if (rows.empty() && i < 2)
+        return add(i == 0 ? Rack::Type::nam : Rack::Type::ir);
+    const auto item = rows[static_cast<size_t>(i)];
+    const bool power = powerBox(i).contains(e.getPosition());
+    select(item.key);
+    if (e.mods.isPopupMenu())
+        return showMenu(false);
+    if (power)
+    {
+        rack.bypass(item.key, !item.bypass);
+        changed();
+    }
+    else
+        dragging = item.key;
+}
+
+void PluginEditor::View::mouseDoubleClick(const MouseEvent&)
+{
+    if (dragging.isNotEmpty())
+        load.triggerClick();
+}
+
+void PluginEditor::View::mouseDrag(const MouseEvent& e)
+{
+    if (dragging.isEmpty() || e.getDistanceFromDragStart() < 5)
+        return;
+    drop = slotAt(e.getPosition());
+    if (drop >= static_cast<int>(rows.size()))
+        drop = -1;
+    repaint();
+}
+
+void PluginEditor::View::mouseUp(const MouseEvent&)
+{
+    if (dragging.isNotEmpty() && drop >= 0 && selected == dragging && index() >= 0)
+    {
+        const int steps = drop - index();
+        for (int n = 0; n < std::abs(steps); ++n)
+            rack.move(dragging, steps > 0 ? 1 : -1);
+        changed();
+    }
+    dragging.clear();
+    drop = -1;
+    repaint();
+}
+
+bool PluginEditor::View::isInterestedInFileDrag(const StringArray& files)
+{
+    return files.size() == 1 && File(files[0]).hasFileExtension("nam;wav");
+}
+
+void PluginEditor::View::filesDropped(const StringArray& files, int x, int y)
+{
+    if (!isInterestedInFileDrag(files))
+        return;
+    const File file(files[0]);
+    const bool cab = file.hasFileExtension("wav");
+    const auto i = y >= 330 ? index() : slotAt({ x, y });
+    Rack::Key key;
+    if (i >= 0 && i < static_cast<int>(rows.size()) && (rows[static_cast<size_t>(i)].ir != nullptr) == cab)
+        key = rows[static_cast<size_t>(i)].key;
+    else
+        key = rack.add(cab ? Rack::Type::ir : Rack::Type::nam, addBox(true).contains(x, y));
+    if (key.isNotEmpty() && rack.load(key, file))
+    {
+        select(key);
+        changed();
     }
 }

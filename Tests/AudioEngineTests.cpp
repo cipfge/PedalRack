@@ -324,19 +324,38 @@ private:
     {
         beginTest("Host state round trip");
         PluginProcessor source, restored;
-        expect(source.getParameters().size() == 7);
+        expect(source.getParameters().size() == 8);
         source.prepareToPlay(48000, 64);
         Buffer audio(2, 128);
         juce::MidiBuffer midi;
         fill(audio, 0.125f);
         source.processBlock(audio, midi);
         expect(audio.getSample(0, 0) == 0.125f && audio.getSample(1, 127) == 0.125f);
+        beginTest("Stereo and left mono input with a smoothed transition");
+        const auto run = [&]
+        {
+            fill(audio, 0.125f);
+            audio.clear(1, 0, 128);
+            source.processBlock(audio, midi);
+            return audio.getSample(1, 127);
+        };
+        expect(run() == 0.0f);
+        auto* mono = source.parameters.getParameter("monoInput");
+        mono->setValueNotifyingHost(1.0f);
+        const auto halfway = run();
+        expect(halfway > 0 && halfway < 0.125f);
+        expect(run() == 0.125f);
+        expect(run() == 0.125f);
+        mono->setValueNotifyingHost(0.0f);
+        run();
+        expect(run() == 0.0f);
+        beginTest("Parameter restore");
         for (auto* p : source.getParameters())
             p->setValueNotifyingHost(p->isBoolean() ? 1.0f : 0.75f);
         juce::MemoryBlock data;
         source.getStateInformation(data);
         restored.setStateInformation(data.getData(), static_cast<int>(data.getSize()));
-        for (int i = 0; i < 7; ++i)
+        for (int i = 0; i < source.getParameters().size(); ++i)
             expectWithinAbsoluteError(source.getParameters()[i]->getValue(),
                                       restored.getParameters()[i]->getValue(), 0.0001f);
         auto* gate = source.parameters.getParameter("gateEnabled");
@@ -346,11 +365,13 @@ private:
         expect(restored.parameters.getParameter("gateEnabled")->getValue() == 0.0f);
         beginTest("Legacy parameter-only state and unsupported versions");
         auto legacy = source.parameters.copyState();
+        legacy.removeChild(legacy.getChildWithProperty("id", "monoInput"), nullptr);
         legacy.setProperty("version", 1, nullptr);
         restored.rack.add(Rack::Type::nam);
         juce::AudioProcessor::copyXmlToBinary(*legacy.createXml(), data);
         restored.setStateInformation(data.getData(), static_cast<int>(data.getSize()));
         expect(restored.rack.items().empty());
+        expect(restored.parameters.getParameter("monoInput")->getValue() == 0.0f);
         expectWithinAbsoluteError(restored.parameters.getParameter("inputGain")->getValue(),
                                   source.parameters.getParameter("inputGain")->getValue(), 0.0001f);
         const auto key = restored.rack.add(Rack::Type::ir);
@@ -370,6 +391,32 @@ int main(int argc, char** argv)
     juce::ScopedJuceInitialiser_GUI juce;
     if (argc == 2 && std::string_view(argv[1]) == "--benchmark")
         return benchmarkRates();
+    if (argc == 3 && std::string_view(argv[1]) == "--preview")
+    {
+        PluginProcessor processor;
+        processor.prepareToPlay(48000, 64);
+        const auto output = juce::File::getCurrentWorkingDirectory().getChildFile(argv[2]);
+        if (output.createDirectory().failed())
+            return 1;
+        for (const auto* panel : { "input", "nam", "ir" })
+        {
+            if (std::string_view(panel) == "nam")
+                processor.rack.add(Rack::Type::nam);
+            if (std::string_view(panel) == "ir")
+                processor.rack.add(Rack::Type::ir);
+            juce::AudioBuffer<float> buffer(2, 64);
+            juce::MidiBuffer midi;
+            fill(buffer, 0.25f);
+            processor.processBlock(buffer, midi);
+            std::unique_ptr<juce::AudioProcessorEditor> editor(processor.createEditor());
+            auto image = editor->createComponentSnapshot(editor->getLocalBounds());
+            auto stream = output.getChildFile(juce::String(panel) + ".png").createOutputStream();
+            if (!stream || !stream->setPosition(0) || stream->truncate().failed()
+                || !juce::PNGImageFormat().writeImageToStream(image, *stream))
+                return 2;
+        }
+        return 0;
+    }
     EngineTests tests;
     struct Runner final : juce::UnitTestRunner
     {

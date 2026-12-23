@@ -13,6 +13,9 @@ target_include_directories(NamCore SYSTEM PRIVATE
 target_compile_definitions(NamCore PRIVATE NAM_SAMPLE_FLOAT NAM_ENABLE_A2_FAST NOMINMAX WIN32_LEAN_AND_MEAN)
 target_compile_options(NamCore PRIVATE $<$<CXX_COMPILER_ID:MSVC>:/bigobj>)
 
+juce_add_binary_data(RackArt HEADER_NAME RackArt.h NAMESPACE RackArt
+    SOURCES Assets/NAM.png Assets/IR.png)
+
 juce_add_plugin(PedalRack
     COMPANY_NAME "PedalRack"
     PRODUCT_NAME "PedalRack"
@@ -28,6 +31,8 @@ target_sources(PedalRack PRIVATE
     Source/PluginProcessor.cpp
     Source/PluginEditor.h
     Source/PluginEditor.cpp
+    Source/UI/RackLook.cpp
+    Source/UI/RackLook.h
     Source/Engine/AudioEngine.cpp
     Source/Engine/Rack.cpp
     Source/Engine/Rack.h
@@ -66,7 +71,7 @@ target_compile_definitions(PedalRack PUBLIC
 target_link_libraries(PedalRack
     # Keep every architecture's static registration in the final binaries.
     INTERFACE $<TARGET_OBJECTS:NamCore>
-    PRIVATE juce::juce_audio_utils juce::juce_dsp
+    PRIVATE RackArt juce::juce_audio_utils juce::juce_dsp
     PUBLIC juce::juce_recommended_config_flags
            juce::juce_recommended_warning_flags
 )

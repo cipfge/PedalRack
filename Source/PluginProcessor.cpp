@@ -19,6 +19,8 @@ static juce::AudioProcessorValueTreeState::ParameterLayout makeLayout()
     add("gateRelease", "Gate Release", 5, 1000, 150, "ms", 0.5f);
     add("gateHysteresis", "Gate Hysteresis", 0, 24, 6, "dB");
     add("outputGain", "Output Gain", -60, 12, 0, "dB");
+    layout.add(std::make_unique<juce::AudioParameterBool>(
+        juce::ParameterID { "monoInput", 1 }, "Mono Input (Left)", false));
     return layout;
 }
 
@@ -55,6 +57,8 @@ bool PluginProcessor::isBusesLayoutSupported(const BusesLayout& layouts) const
 
 void PluginProcessor::prepareToPlay(double rate, int size)
 {
+    monoMix.reset(rate, 0.005);
+    monoMix.setCurrentAndTargetValue(monoInput->load());
     rateHz.store(rate);
     ticksToPercent = 100.0 * rate / static_cast<double>(juce::Time::getHighResolutionTicksPerSecond());
     loadPercent.store(0);
@@ -67,6 +71,19 @@ void PluginProcessor::prepareToPlay(double rate, int size)
 void PluginProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBuffer&)
 {
     const auto start = juce::Time::getHighResolutionTicks();
+    if (buffer.getNumChannels() == 2 && buffer.getNumSamples() > 0)
+    {
+        monoMix.setTargetValue(monoInput->load());
+        if (monoMix.isSmoothing())
+        {
+            const auto* left = buffer.getReadPointer(0);
+            auto* right = buffer.getWritePointer(1);
+            for (int i = 0; i < buffer.getNumSamples(); ++i)
+                right[i] = std::lerp(right[i], left[i], monoMix.getNextValue());
+        }
+        else if (monoMix.getCurrentValue() > 0.5f)
+            buffer.copyFrom(1, 0, buffer, 0, 0, buffer.getNumSamples());
+    }
     engine.process(buffer);
     const auto frames = buffer.getNumSamples();
     if (frames > 0)
@@ -103,6 +120,8 @@ void PluginProcessor::setStateInformation(const void* data, int size)
         return;
     if (chain.isValid())
         state.removeChild(chain, nullptr);
+    if (!state.getChildWithProperty("id", "monoInput").isValid())
+        parameters.getParameter("monoInput")->setValueNotifyingHost(0.0f);
     parameters.replaceState(state);
 }
 

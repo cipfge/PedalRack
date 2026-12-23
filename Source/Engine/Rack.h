@@ -26,7 +26,7 @@ public:
     void prepare(ProcessingBlock::Spec);
     void stop();
     std::vector<Item> items() const;
-    Key add(Type);
+    Key add(Type, bool front = false);
     Key duplicate(const Key&);
     bool remove(const Key&);
     bool move(const Key&, int direction);

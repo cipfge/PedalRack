@@ -47,5 +47,7 @@ private:
     void timerCallback() override;
     std::atomic<double> loadPercent { 0 }, rateHz { 0 };
     std::atomic<int> lastFrames { 0 };
+    const std::atomic<float>* const monoInput = parameters.getRawParameterValue("monoInput");
+    juce::SmoothedValue<float> monoMix;
     double ticksToPercent = 0;
 };
