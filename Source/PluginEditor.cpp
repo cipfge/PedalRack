@@ -26,6 +26,7 @@ File themeFile()
 
 String pedalName(Rack::Type type)
 {
+    if (type == Rack::Type::reverb) return "Reverb";
     if (type == Rack::Type::delay) return "Analog Delay";
     if (type == Rack::Type::eq) return "Graphic EQ";
     if (type == Rack::Type::compressor) return "Compressor";
@@ -34,6 +35,7 @@ String pedalName(Rack::Type type)
 
 RackLook::PedalArt pedalArt(Rack::Type type)
 {
+    if (type == Rack::Type::reverb) return { "VERB", Colour(0xff454d64), 3 };
     if (type == Rack::Type::delay) return { "DELAY", Colour(0xff19744b), 3 };
     if (type == Rack::Type::eq) return { "EQ", Colour(0xff63748c), 0 };
     if (type == Rack::Type::compressor) return { "COMP", Colour(0xffcf3039), 2 };
@@ -123,6 +125,8 @@ private:
     std::shared_ptr<IRControls> ir;
     std::shared_ptr<DriveControls> pedal;
     std::shared_ptr<CompressorControls> compressor;
+    std::shared_ptr<ReverbControls> reverb;
+    ComboBox reverbMode;
     std::shared_ptr<DelayControls> delay;
     std::array<Slider, 3> delaySliders;
     ToggleButton modulation { "MOD" };
@@ -323,6 +327,19 @@ PluginEditor::View::View(PluginProcessor& p, Theme style)
             changed();
         };
     }
+    addChildComponent(reverbMode);
+    reverbMode.setName("Reverb mode");
+    reverbMode.setBounds(68, 586, 208, 38);
+    for (auto name : ReverbControls::names)
+        reverbMode.addItem(name, reverbMode.getNumItems() + 1);
+    reverbMode.onChange = [this]
+    {
+        if (reverb && reverbMode.getSelectedItemIndex() >= 0)
+        {
+            reverb->mode = reverbMode.getSelectedItemIndex();
+            changed();
+        }
+    };
     addChildComponent(modulation);
     modulation.setBounds(112, 586, 128, 40);
     modulation.onClick = [this]
@@ -383,10 +400,12 @@ PluginEditor::View::View(PluginProcessor& p, Theme style)
         slider.setDoubleClickReturnValue(true, 5.0);
         slider.onValueChange = [this, i]
         {
-            if (!pedal && !compressor)
+            if (!pedal && !compressor && !reverb)
                 return;
             const auto v = static_cast<float>(pedalSliders[i].getValue());
-            if (i == 2)
+            if (reverb)
+                (i == 0 ? reverb->level : i == 1 ? reverb->tone : reverb->time) = v;
+            else if (i == 2)
             {
                 auto& db = compressor ? compressor->levelDb : pedal->levelDb;
                 db = (v - 5.0f) * (v < 5.0f ? 12.0f : 2.4f);
@@ -563,6 +582,10 @@ void PluginEditor::View::refresh()
     ir = row ? row->ir : nullptr;
     pedal = row ? row->pedal : nullptr;
     compressor = row ? row->compressor : nullptr;
+    reverb = row ? row->reverb : nullptr;
+    reverbMode.setVisible(reverb != nullptr);
+    if (reverb)
+        reverbMode.setSelectedItemIndex(reverb->mode.load(), dontSendNotification);
     delay = row ? row->delay : nullptr;
     modulation.setVisible(delay != nullptr);
     modulation.setToggleState(delay && delay->mod.load(), dontSendNotification);
@@ -586,7 +609,7 @@ void PluginEditor::View::refresh()
             slider.setValue(eq->db[n].load(), dontSendNotification);
         }
     }
-    pedalSliders[0].setDoubleClickReturnValue(true, compressor ? 5.0 : 3.5);
+    pedalSliders[0].setDoubleClickReturnValue(true, reverb ? 3.0 : compressor ? 5.0 : 3.5);
     const bool nam = row && row->type == Rack::Type::nam;
     calibrate.setVisible(nam);
     const bool hasCalibration = nam && (row->levels.input || row->levels.output);
@@ -597,14 +620,16 @@ void PluginEditor::View::refresh()
     for (size_t n = 0; n < pedalSliders.size(); ++n)
     {
         auto& slider = pedalSliders[n];
-        slider.setVisible((pedal || compressor) && !(twoKnobs && n == 1));
+        slider.setVisible((pedal || compressor || reverb) && !(twoKnobs && n == 1));
         if (!slider.isVisible())
             continue;
         const int x = twoKnobs ? (n == 2 ? 447 : 797) : 400 + static_cast<int>(n) * 233;
         slider.setBounds(x, 444, 170, 181);
         if (slider.isMouseButtonDown())
             continue;
-        if (n == 2)
+        if (reverb)
+            slider.setValue((n == 0 ? reverb->level : n == 1 ? reverb->tone : reverb->time).load(), dontSendNotification);
+        else if (n == 2)
         {
             const auto db = (compressor ? compressor->levelDb : pedal->levelDb).load();
             slider.setValue(5.0f + db / (db < 0 ? 12.0f : 2.4f), dontSendNotification);
@@ -983,11 +1008,11 @@ void PluginEditor::View::drawPanel(Graphics& g)
         g.drawVerticalLine(961, 405, 628);
         return;
     }
-    if (pedal || compressor || delay)
+    if (pedal || compressor || reverb || delay)
     {
         const auto& row = rows[static_cast<size_t>(index())];
         text(g, pedalName(row.type).toUpperCase(), { 102, 335, 388, 52 }, 24, Colours::white, Justification::centredLeft);
-        look.drawPedal(g, { 76, 412, 192, (compressor || delay) ? 168 : 220 }, pedalArt(row.type), look.accent(), row.bypass);
+        look.drawPedal(g, { 76, 412, 192, (compressor || reverb || delay) ? 168 : 220 }, pedalArt(row.type), look.accent(), row.bypass);
         if (compressor)
         {
             const float db = compressor->reductionDb.load();
@@ -1009,8 +1034,8 @@ void PluginEditor::View::drawPanel(Graphics& g)
             return;
         }
         const bool distortion = row.type == Rack::Type::distortion;
-        const std::array names { compressor ? "Sensitivity" : distortion ? "Distortion" : "Drive",
-                                 "Tone", (compressor || distortion) ? "Output" : "Level" };
+        const std::array names { reverb ? "E.Level" : compressor ? "Sensitivity" : distortion ? "Distortion" : "Drive",
+                                 "Tone", reverb ? "Time" : (compressor || distortion) ? "Output" : "Level" };
         for (size_t i = 0; i < pedalSliders.size(); ++i)
             if (pedalSliders[i].isVisible())
                 text(g, names[i], pedalSliders[i].getBounds().withY(405).withHeight(36), 20);
@@ -1105,6 +1130,7 @@ void PluginEditor::View::showMenu(bool adding, bool front)
         menu.addItem(9, "Distortion");
         menu.addItem(11, "Graphic EQ");
         menu.addItem(12, "Analog Delay");
+        menu.addItem(13, "Reverb");
     }
     else
     {
@@ -1125,6 +1151,7 @@ void PluginEditor::View::showMenu(bool adding, bool front)
             {
                 case 1: safe->add(Rack::Type::nam, front); break;
                 case 2: safe->add(Rack::Type::ir, front); break;
+                case 13: safe->add(Rack::Type::reverb, front); break;
                 case 12: safe->add(Rack::Type::delay, front); break;
                 case 11: safe->add(Rack::Type::eq, front); break;
                 case 10: safe->add(Rack::Type::compressor, front); break;

@@ -88,6 +88,7 @@ public:
         pedals();
         compression();
         graphicEQ();
+        reverb();
         analogDelay();
         editing();
         concurrentEdits();
@@ -97,6 +98,47 @@ public:
     }
 
 private:
+    void reverb()
+    {
+        beginTest("All reverb modes produce finite tails, reset and bypass");
+        for (int mode = 0; mode < 8; ++mode)
+        {
+            ReverbBlock block;
+            block.controls->mode = mode;
+            block.prepare({ 48000, 48000, 2 });
+            Buffer audio(2, 48000);
+            audio.clear();
+            audio.setSample(0, 0, 1);
+            block.process(ProcessingBlock::Audio(audio));
+            expect(audio.getSample(0, 0) == 1 && block.tailSeconds() > 0);
+            for (int ch = 0; ch < 2; ++ch)
+            {
+                const auto rms = audio.getRMSLevel(ch, 1, 47999);
+                expect(rms > 0.00001f && rms < 0.5f);
+            }
+            block.reset();
+            audio.clear();
+            block.process(ProcessingBlock::Audio(audio));
+            expect(audio.getMagnitude(0, 48000) == 0);
+            block.setBypassed(true);
+            fill(audio, 0.25f);
+            block.process(ProcessingBlock::Audio(audio));
+            expect(audio.getSample(0, 47999) == 0.25f && block.tailSeconds() == 0);
+        }
+        PluginProcessor processor;
+        auto& rack = processor.rack;
+        const auto key = rack.add(Rack::Type::reverb);
+        auto settings = rack.items().front().reverb;
+        settings->mode = ReverbControls::shimmer;
+        settings->time = 8;
+        rack.duplicate(key);
+        settings->time = 2;
+        expect(rack.restore(rack.save()));
+        const auto rows = rack.items();
+        expect(rows.size() == 2 && rows.front().reverb->time == 2 && rows.back().reverb->time == 8
+               && rows.back().reverb->mode == ReverbControls::shimmer);
+    }
+
     void analogDelay()
     {
         beginTest("Analog delay timing, decaying echoes and channel isolation");
@@ -1008,7 +1050,7 @@ int main(int argc, char** argv)
         if (output.createDirectory().failed())
             return 1;
         processor.parameters.getParameter("monoInput")->setValueNotifyingHost(1);
-        for (const auto* panel : { "input", "nam", "ir", "od", "dist", "comp", "eq", "delay", "dual" })
+        for (const auto* panel : { "input", "nam", "ir", "od", "dist", "comp", "eq", "reverb", "delay", "dual" })
         {
             if (std::string_view(panel) == "nam")
                 processor.rack.add(Rack::Type::nam);
@@ -1028,6 +1070,8 @@ int main(int argc, char** argv)
                 for (size_t i = 0; i < values.size(); ++i)
                     controls->db[i] = static_cast<float>(values[i]);
             }
+            if (std::string_view(panel) == "reverb")
+                processor.rack.add(Rack::Type::reverb);
             if (std::string_view(panel) == "delay")
                 processor.rack.add(Rack::Type::delay);
             if (std::string_view(panel) == "dual")

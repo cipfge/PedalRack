@@ -55,6 +55,8 @@ target_sources(PedalRack PRIVATE
     Source/Engine/SignalChain.cpp
     Source/Engine/SignalChain.h
     Source/DSP/Level.h
+    Source/DSP/ReverbBlock.h
+    Source/DSP/ReverbBlock.cpp
     Source/DSP/AnalogDelayBlock.h
     Source/DSP/AnalogDelayBlock.cpp
     Source/DSP/GraphicEQBlock.h

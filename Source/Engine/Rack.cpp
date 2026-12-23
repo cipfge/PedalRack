@@ -11,6 +11,7 @@ const char* nodeName(Rack::Type type)
         case Rack::Type::nam: return "NAM";
         case Rack::Type::ir: return "IR";
         case Rack::Type::overdrive: return "Overdrive";
+        case Rack::Type::reverb: return "Reverb";
         case Rack::Type::delay: return "AnalogDelay";
         case Rack::Type::eq: return "GraphicEQ";
         case Rack::Type::compressor: return "Compressor";
@@ -318,7 +319,14 @@ juce::ValueTree Rack::encode(const Slot& slot)
     juce::ValueTree node(nodeName(item.type));
     node.setProperty("id", item.key, nullptr);
     node.setProperty("bypass", item.bypass, nullptr);
-    if (item.delay)
+    if (item.reverb)
+    {
+        node.setProperty("mode", item.reverb->mode.load(), nullptr);
+        node.setProperty("level", item.reverb->level.load(), nullptr);
+        node.setProperty("tone", item.reverb->tone.load(), nullptr);
+        node.setProperty("time", item.reverb->time.load(), nullptr);
+    }
+    else if (item.delay)
     {
         node.setProperty("regen", item.delay->regen.load(), nullptr);
         node.setProperty("mix", item.delay->mix.load(), nullptr);
@@ -373,7 +381,18 @@ Rack::Slot Rack::decode(const juce::ValueTree& node)
         const float value = static_cast<float>(node[property]);
         return std::isfinite(value) ? std::clamp(value, low, high) : 0.0f;
     };
-    if (node.hasType("AnalogDelay"))
+    if (node.hasType("Reverb"))
+    {
+        item.type = Type::reverb;
+        auto block = std::make_unique<ReverbBlock>();
+        item.reverb = block->controls;
+        if (node.hasProperty("mode")) item.reverb->mode = static_cast<int>(bounded("mode", 0, 7));
+        if (node.hasProperty("level")) item.reverb->level = bounded("level", 0, 10);
+        if (node.hasProperty("tone")) item.reverb->tone = bounded("tone", 0, 10);
+        if (node.hasProperty("time")) item.reverb->time = bounded("time", 0, 10);
+        slot.entry = { block->getInstanceId(), std::move(block) };
+    }
+    else if (node.hasType("AnalogDelay"))
     {
         item.type = Type::delay;
         auto block = std::make_unique<AnalogDelayBlock>();
@@ -456,7 +475,8 @@ bool Rack::validState(const juce::ValueTree& tree)
     {
         const auto key = node["id"].toString();
         const auto path = node["path"].toString();
-        const bool pedal = node.hasType("AnalogDelay") || node.hasType("GraphicEQ")
+        const bool pedal = node.hasType("Reverb") ||
+                           node.hasType("AnalogDelay") || node.hasType("GraphicEQ")
                         || node.hasType("Compressor") || node.hasType("Overdrive") || node.hasType("Distortion");
         if ((!pedal && !node.hasType("NAM") && !node.hasType("IR")) || key.isEmpty()
             || (pedal && path.isNotEmpty())
