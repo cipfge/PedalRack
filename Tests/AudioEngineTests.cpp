@@ -84,6 +84,7 @@ public:
         dualRouting();
         emptyMonoRack();
         rackScrolling();
+        stereoScrolling();
         gateControls();
         pedals();
         compression();
@@ -491,7 +492,7 @@ private:
         {
             PluginProcessor processor;
             processor.prepareToPlay(48000, 64);
-            for (int i = 0; i < 5; ++i)
+            for (int i = 0; i < 9; ++i)
                 processor.rack.add(Rack::Type::eq);
             PluginEditor editor(processor, style);
             auto* view = editor.getChildComponent(0);
@@ -499,7 +500,7 @@ private:
             {
                 for (auto* child : view->getChildren())
                     if (auto* button = dynamic_cast<juce::TextButton*>(child);
-                        button && button->getButtonText() == label)
+                        button && button->isVisible() && button->getButtonText() == label)
                         return button;
                 return nullptr;
             };
@@ -518,6 +519,44 @@ private:
             remove->onClick();
             expect(!left->isVisible() && !right->isVisible());
         }
+    }
+
+    void stereoScrolling()
+    {
+        beginTest("Stereo lanes scroll independently after eight blocks");
+        PluginProcessor processor;
+        processor.parameters.getParameter("monoInput")->setValueNotifyingHost(0);
+        processor.prepareToPlay(48000, 64);
+        for (int i = 0; i < 9; ++i)
+        {
+            processor.rack.add(Rack::Type::eq);
+            processor.rackB.add(Rack::Type::eq);
+        }
+        PluginEditor editor(processor, PluginEditor::Theme::classic);
+        auto* view = editor.getChildComponent(0);
+        const auto find = [view](const char* buttonName) -> juce::TextButton*
+        {
+            for (auto* child : view->getChildren())
+                if (child->getName() == buttonName && child->isVisible())
+                    return dynamic_cast<juce::TextButton*>(child);
+            return nullptr;
+        };
+        auto* a = find("Scroll A left");
+        auto* b = find("Scroll B left");
+        auto* rightA = find("Scroll A right");
+        auto* rightB = find("Scroll B right");
+        expect(a && b && rightA && rightB);
+        if (!a || !b || !rightA || !rightB)
+            return;
+        for (auto* button : { a, b, rightA, rightB })
+            expect(view->getComponentAt(button->getBounds().getCentre()) == button);
+        if (a->isEnabled()) a->onClick();
+        if (b->isEnabled()) b->onClick();
+        expect(rightA->isEnabled() && rightB->isEnabled());
+        rightB->onClick();
+        expect(!a->isEnabled() && b->isEnabled() && rightA->isEnabled() && !rightB->isEnabled());
+        rightA->onClick();
+        expect(a->isEnabled() && b->isEnabled());
     }
 
     void emptyMonoRack()

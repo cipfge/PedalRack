@@ -7,6 +7,7 @@ using namespace juce;
 namespace
 {
 constexpr int designWidth = 1120, designHeight = 700;
+constexpr int visibleBlocks = 8;
 constexpr int calibrationX = 585;
 constexpr auto inputKey = "input";
 constexpr auto outputKey = "output";
@@ -94,7 +95,7 @@ private:
             return { front ? 158 : 713, lower ? 232 : 102, 43, 43 };
         return { front ? 130 : 926, 142, 64, 64 };
     }
-    int tileCount() const { return std::min(4, static_cast<int>(rows.size())); }
+    int tileCount() const { return std::min(visibleBlocks, static_cast<int>(rows.size())); }
     void drawMeters(Graphics&, int, bool);
     void drawChain(Graphics&);
     void drawPanel(Graphics&);
@@ -112,13 +113,15 @@ private:
     Rack& rack() const { return lower ? owner.rackB : owner.rack; }
     void chooseLane(bool);
     void drawDual(Graphics&);
-    Rectangle<int> laneTile(int column, bool bottom) const
+    Rectangle<int> laneTile(int column, bool bottom, int count) const
     {
-        return { 203 + column * 128, bottom ? 202 : 72, 120, 103 };
+        const int step = 512 / std::clamp(count, 4, visibleBlocks);
+        return { 203 + column * step, bottom ? 202 : 72, step - (step < 100 ? 5 : 8), 103 };
     }
     void copyUpper();
     struct Strip
     {
+        TextButton back { "<" }, forward { ">" };
         Slider gain, pan;
         ToggleButton mute { "Mute" }, bypass { "Bypass" };
         std::unique_ptr<AudioProcessorValueTreeState::SliderAttachment> gainLink, panLink;
@@ -210,6 +213,19 @@ PluginEditor::View::View(PluginProcessor& p, Theme style)
         auto& strip = strips[i];
         const int y = i == 0 ? 72 : 202;
         const String suffix = i == 0 ? "A" : "B";
+        for (auto* button : { &strip.back, &strip.forward })
+        {
+            const bool forward = button == &strip.forward;
+            addChildComponent(*button);
+            button->setBounds(forward ? 717 : 162, y + 74, 35, 30);
+            button->setName("Scroll " + suffix + (forward ? " right" : " left"));
+            button->onClick = [this, bottom = i == 1, forward]
+            {
+                auto& offset = bottom == lower ? first : otherFirst;
+                offset += forward ? 1 : -1;
+                refresh();
+            };
+        }
         for (auto* control : { &strip.gain, &strip.pan })
         {
             addChildComponent(control);
@@ -487,13 +503,14 @@ Rectangle<int> PluginEditor::View::tile(int i) const
 {
     const int count = tileCount();
     const int step = std::min(310, 720 / count);
-    return { 560 - step * count / 2 + step * (i - first) + 10, 78, step - 20, 183 };
+    const int gap = count > 4 ? 8 : 20;
+    return { 560 - step * count / 2 + step * (i - first) + gap / 2, 78, step - gap, 183 };
 }
 
 Rectangle<int> PluginEditor::View::powerBox(int i) const
 {
     if (two)
-        return laneTile(i - first, lower).removeFromRight(28).removeFromTop(28);
+        return laneTile(i - first, lower, tileCount()).removeFromRight(28).removeFromTop(28);
     const auto area = tile(i);
     const auto right = !look.minimal && rows[static_cast<size_t>(i)].ir
         ? area.getCentreX() + std::min(92, area.getWidth()/2) : area.getRight();
@@ -504,8 +521,8 @@ int PluginEditor::View::slotAt(Point<int> pos) const
 {
     if (two)
     {
-        for (int c = 0; c < 4 && first + c < static_cast<int>(rows.size()); ++c)
-            if (laneTile(c, lower).contains(pos))
+        for (int c = 0; c < visibleBlocks && first + c < static_cast<int>(rows.size()); ++c)
+            if (laneTile(c, lower, tileCount()).contains(pos))
                 return first + c;
         return -1;
     }
@@ -521,7 +538,7 @@ void PluginEditor::View::select(const Rack::Key& key)
     rows = rack().items();
     const int i = index();
     if (i >= 0)
-        first = std::clamp(first, std::max(0, i - 3), i);
+        first = std::clamp(first, std::max(0, i + 1 - visibleBlocks), i);
     refresh();
 }
 
@@ -575,7 +592,7 @@ void PluginEditor::View::refresh()
     if (two)
     {
         otherRows = (lower ? owner.rack : owner.rackB).items();
-        otherFirst = std::clamp(otherFirst, 0, std::max(0, static_cast<int>(otherRows.size()) - 4));
+        otherFirst = std::clamp(otherFirst, 0, std::max(0, static_cast<int>(otherRows.size()) - visibleBlocks));
     }
     else
         otherRows.clear();
@@ -589,11 +606,22 @@ void PluginEditor::View::refresh()
         strip.bypass.setVisible(two);
     }
     const int count = static_cast<int>(rows.size());
-    first = std::clamp(first, 0, std::max(0, count - 4));
+    first = std::clamp(first, 0, std::max(0, count - visibleBlocks));
     if (selected != inputKey && selected != outputKey && index() < 0)
     {
         selected = rows.empty() ? Rack::Key(inputKey) : rows.back().key;
-        first = std::max(0, count - 4);
+        first = std::max(0, count - visibleBlocks);
+    }
+    for (size_t lane = 0; lane < strips.size(); ++lane)
+    {
+        auto& strip = strips[lane];
+        const bool current = (lane == 1) == lower;
+        const int offset = current ? first : otherFirst;
+        const int size = current ? count : static_cast<int>(otherRows.size());
+        strip.back.setVisible(two && size > visibleBlocks);
+        strip.forward.setVisible(two && size > visibleBlocks);
+        strip.back.setEnabled(offset > 0);
+        strip.forward.setEnabled(offset + visibleBlocks < size);
     }
     const auto i = index();
     const auto* row = i >= 0 ? &rows[static_cast<size_t>(i)] : nullptr;
@@ -817,11 +845,6 @@ void PluginEditor::View::drawDual(Graphics& g)
         text(g, bottom ? "B" : "A", { 118, y + 28, 38, 46 }, 24, current ? accent : RackLook::muted);
         g.setColour(RackLook::line);
         g.drawHorizontalLine(cy, 157, 753);
-        if (count > 4)
-        {
-            text(g, "<", { 118, y + 74, 38, 32 }, 20, offset > 0 ? accent : RackLook::muted);
-            text(g, ">", { 156, y + 74, 38, 32 }, 20, offset + 4 < count ? accent : RackLook::muted);
-        }
         if (items.size() < SignalChain::capacity)
             for (const int x : { 158, 713 })
             {
@@ -832,17 +855,19 @@ void PluginEditor::View::drawDual(Graphics& g)
                 g.drawEllipse(plus.toFloat(), 1.5f);
                 text(g, "+", plus, 25);
             }
-        for (int c = 0; c < 4 && offset + c < count; ++c)
+        for (int c = 0; c < visibleBlocks && offset + c < count; ++c)
         {
             const auto& item = items[static_cast<size_t>(offset + c)];
-            const auto box = laneTile(c, bottom);
+            const auto box = laneTile(c, bottom, count);
             const bool active = current && (selected == item.key || drop == offset + c);
             const auto ink = active ? accent : RackLook::muted;
             g.setColour(look.minimal ? Colour(0xff202020) : Colour(0xff171d22));
             g.fillRoundedRectangle(box.toFloat(), 7);
             g.setColour(active ? accent : RackLook::line);
             g.drawRoundedRectangle(box.toFloat(), 7, active ? 2.0f : 1.0f);
-            const auto icon = box.withSizeKeepingCentre(83, 54).translated(-7, -18);
+            const bool compact = box.getWidth() < 100;
+            const auto icon = compact ? box.reduced(5, 0).withY(y + 26).withHeight(41)
+                                      : box.withSizeKeepingCentre(83, 54).translated(-7, -18);
             const bool stomp = item.isPedal();
             const auto colour = item.bypass ? RackLook::line : ink;
             if (stomp)
@@ -857,8 +882,9 @@ void PluginEditor::View::drawDual(Graphics& g)
                 g.setOpacity(1);
             }
             look.power(g, { static_cast<float>(box.getRight() - 14), static_cast<float>(y + 14) }, !item.bypass);
-            const auto name = stomp ? pedalName(item.type) : String(item.ir ? "IR" : "NAM");
-            text(g, name, box.withY(y + 60).withHeight(23), 16, item.bypass ? RackLook::muted : Colours::white);
+            const String name = !stomp ? String(item.ir ? "IR" : "NAM")
+                                      : compact ? String(pedalArt(item.type).label) : pedalName(item.type);
+            text(g, name, box.withY(y + (compact ? 66 : 60)).withHeight(compact ? 18 : 23), compact ? 12.0f : 16.0f, item.bypass ? RackLook::muted : Colours::white);
             const auto detail = item.bypass ? String("Bypassed") : item.loading ? String("Loading...")
                                                                                 : item.file.getFileNameWithoutExtension();
             text(g, detail, box.reduced(5, 0).withY(y + 81).withHeight(18), 13, ink);
@@ -916,7 +942,9 @@ void PluginEditor::View::drawChain(Graphics& g)
         const bool cab = item.ir != nullptr;
         const bool active = item.key == selected;
         const bool isPedal = item.isPedal();
-        const String label = isPedal ? pedalName(item.type) : cab ? "IR" : "NAM";
+        const bool compact = box.getWidth() < 125;
+        const String label = !isPedal ? String(cab ? "IR" : "NAM")
+                                       : compact ? String(pedalArt(item.type).label) : pedalName(item.type);
         if (look.minimal)
         {
             const auto colour = active || drop == i ? look.accent() : RackLook::muted;
@@ -924,13 +952,13 @@ void PluginEditor::View::drawChain(Graphics& g)
             g.fillRoundedRectangle(box.toFloat(), 7);
             g.setColour(colour);
             g.drawRoundedRectangle(box.toFloat(), 7, active || drop == i ? 2.0f : 1.0f);
-            const auto icon = box.reduced(16, 0).withTrimmedTop(32).withTrimmedBottom(39);
+            const auto icon = box.reduced(compact ? 6 : 16, 0).withTrimmedTop(compact ? 39 : 32).withTrimmedBottom(39);
             const auto ink = item.bypass ? RackLook::line : colour;
             if (isPedal)
                 look.drawPedal(g, icon, pedalArt(item.type), ink, item.bypass);
             else
                 RackLook::drawModule(g, icon, cab, ink);
-            text(g, label, box.withTrimmedTop(144), 20);
+            text(g, label, box.withTrimmedTop(144), compact ? 16.0f : 20.0f);
             look.power(g, powerBox(i).getCentre().toFloat(), !item.bypass);
         }
         else
@@ -945,7 +973,7 @@ void PluginEditor::View::drawChain(Graphics& g)
             }
             g.setOpacity(item.bypass ? 0.32f : 1.0f);
             if (isPedal)
-                look.drawPedal(g, art.reduced(8), pedalArt(item.type), Colours::white, item.bypass);
+                look.drawPedal(g, compact ? art.reduced(4).withTrimmedTop(34) : art.reduced(8), pedalArt(item.type), Colours::white, item.bypass);
             else
                 g.drawImageWithin(cab ? cabinet : amp, cx - art.getWidth()/2 + 5, 84, art.getWidth()-10, 171,
                               RectanglePlacement::centred);
@@ -956,7 +984,7 @@ void PluginEditor::View::drawChain(Graphics& g)
             g.setColour(item.bypass ? RackLook::line : look.accent());
             g.drawRoundedRectangle(power.toFloat(), 6, 1.4f);
             look.power(g, power.getCentre().toFloat(), !item.bypass);
-            text(g, label, { cx-78, 265, 156, 25 }, 21, active ? look.accent() : Colours::white);
+            text(g, label, box.withY(265).withHeight(25), compact ? 16.0f : 18.0f, active ? look.accent() : Colours::white);
         }
         auto sub = item.file.getFileNameWithoutExtension();
         if (item.a2)
@@ -1205,14 +1233,7 @@ void PluginEditor::View::mouseDown(const MouseEvent& e)
     if (e.x < 115 || e.x >= 1005)
         return select(e.x < 115 ? inputKey : outputKey);
     if (two)
-    {
         chooseLane(e.y >= 190);
-        if (e.x < 198 && e.y >= (lower ? 276 : 146))
-        {
-            first += e.x < 156 ? -1 : 1;
-            return refresh();
-        }
-    }
     for (bool front : { true, false })
         if (addBox(front).contains(e.getPosition()))
             return showMenu(true, front);
