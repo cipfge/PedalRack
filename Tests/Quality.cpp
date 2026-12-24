@@ -1,5 +1,8 @@
 #include "Engine/Rack.h"
 #include "DSP/OverdriveBlock.h"
+#include "DSP/TransparentOverdriveBlock.h"
+#include "DSP/HighGainDistortionBlock.h"
+#include "DSP/MetalDistortionBlock.h"
 #include "DSP/DistortionBlock.h"
 #include <iostream>
 #include <stdexcept>
@@ -48,8 +51,11 @@ void drives()
     OverdriveBlock od;
     DistortionBlock distortion;
     FuzzBlock fuzz;
+    TransparentOverdriveBlock transparent;
+    HighGainDistortionBlock highGain;
+    MetalDistortionBlock metal;
     std::cout << "pedal,drive,hz,inputPeakDb,gainRmsDb,outputPeakDb,residualPercent\n";
-    for (DriveBlock* block : std::array<DriveBlock*, 3> { &od, &distortion, &fuzz })
+    for (DriveBlock* block : std::array<DriveBlock*, 6> { &od, &distortion, &fuzz, &transparent, &highGain, &metal })
         for (float drive : { 0.f, 50.f, 100.f })
         {
             block->controls->drive = drive;

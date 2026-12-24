@@ -37,6 +37,5 @@ std::unique_ptr<ProcessingBlock> OverdriveBlock::duplicate() const
 {
     auto copy = std::make_unique<OverdriveBlock>();
     copySettingsTo(*copy);
-    copy->controls->tone = controls->tone.load();
     return copy;
 }

@@ -43,6 +43,7 @@ void DriveBlock::process(Audio audio) noexcept
 void DriveBlock::copySettingsTo(DriveBlock& copy) const
 {
     copy.controls->drive = controls->drive.load();
+    copy.controls->tone = controls->tone.load();
     copy.controls->levelDb = controls->levelDb.load();
     copy.setBypassed(isBypassed());
 }

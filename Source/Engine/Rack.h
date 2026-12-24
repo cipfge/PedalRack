@@ -20,7 +20,8 @@ class Rack
 {
 public:
     enum class NamStyle { amp, pedal };
-    enum class Type { nam, ir, overdrive, distortion, compressor, eq, reverb, fuzz, chorus, phaser, flanger, delay };
+    enum class Type { nam, ir, overdrive, distortion, compressor, eq, reverb, fuzz, chorus, phaser, flanger, delay,
+                      transparentOverdrive, highGainDistortion, metalDistortion };
     static constexpr bool isPedalType(Type type) { return type != Type::nam && type != Type::ir; }
     using Key = juce::String;
     struct Item

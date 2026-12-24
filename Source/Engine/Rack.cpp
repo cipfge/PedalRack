@@ -3,6 +3,9 @@
 #include <type_traits>
 #include "../DSP/DistortionBlock.h"
 #include "../DSP/OverdriveBlock.h"
+#include "../DSP/TransparentOverdriveBlock.h"
+#include "../DSP/HighGainDistortionBlock.h"
+#include "../DSP/MetalDistortionBlock.h"
 
 namespace
 {
@@ -30,6 +33,9 @@ constexpr Registration blocks[] {
     { Type::ir, "IR", createBlock<IRBlock, &Item::ir> },
     { Type::overdrive, "Overdrive", createBlock<OverdriveBlock, &Item::pedal> },
     { Type::distortion, "Distortion", createBlock<DistortionBlock, &Item::pedal> },
+    { Type::transparentOverdrive, "TransparentOverdrive", createBlock<TransparentOverdriveBlock, &Item::pedal> },
+    { Type::highGainDistortion, "HighGainDistortion", createBlock<HighGainDistortionBlock, &Item::pedal> },
+    { Type::metalDistortion, "MetalDistortion", createBlock<MetalDistortionBlock, &Item::pedal> },
     { Type::compressor, "Compressor", createBlock<CompressorBlock, &Item::compressor> },
     { Type::eq, "GraphicEQ", createBlock<GraphicEQBlock, &Item::eq> },
     { Type::reverb, "Reverb", createBlock<ReverbBlock, &Item::reverb> },
@@ -424,8 +430,17 @@ void pedalFields(const Item& item, Field field)
         if (item.type == Type::fuzz)
             field("buffered", item.pedal->buffered);
         field("drive", item.pedal->drive, 0, 100);
-        if (item.type == Type::overdrive)
+        if (item.type == Type::overdrive || item.type == Type::transparentOverdrive)
             field("tone", item.pedal->tone, 0, 100);
+        else if (item.type == Type::highGainDistortion)
+            field("filter", item.pedal->tone, 0, 100);
+        else if (item.type == Type::metalDistortion)
+        {
+            field("low", item.pedal->tone, 0, 100);
+            field("middle", item.pedal->middle, 0, 100);
+            field("midFrequency", item.pedal->midFrequency, 0, 100);
+            field("high", item.pedal->high, 0, 100);
+        }
         field("level", item.pedal->levelDb, -60, 12, Missing::zero);
     }
 }

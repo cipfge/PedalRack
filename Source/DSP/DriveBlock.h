@@ -6,6 +6,8 @@ struct DriveControls
 {
     std::atomic<bool> buffered { false };
     std::atomic<float> drive { 35 }, tone { 50 }, levelDb { 0 };
+    // Metal Distortion uses tone for its low shelf and adds these three controls.
+    std::atomic<float> middle { 50 }, midFrequency { 50 }, high { 50 };
 };
 
 // Shared signal path. Each pedal owns its circuit and per-channel state.

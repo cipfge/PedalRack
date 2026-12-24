@@ -3,6 +3,9 @@
 #include "Presets.h"
 #include "UI/TunerPanel.h"
 #include "DSP/OverdriveBlock.h"
+#include "DSP/TransparentOverdriveBlock.h"
+#include "DSP/HighGainDistortionBlock.h"
+#include "DSP/MetalDistortionBlock.h"
 #include "DSP/DistortionBlock.h"
 #include <thread>
 #include <iostream>
@@ -411,6 +414,7 @@ private:
         expect(!rack.pedalPreset(nam).isValid() && !rack.pedalPreset(ir).isValid());
         juce::TemporaryFile file(".prpreset");
         for (auto type : { Type::compressor, Type::overdrive, Type::distortion, Type::fuzz,
+                           Type::transparentOverdrive, Type::highGainDistortion, Type::metalDistortion,
                            Type::eq, Type::chorus, Type::phaser, Type::flanger, Type::delay, Type::reverb })
         {
             const auto key = rack.add(type);
@@ -440,6 +444,7 @@ private:
         beginTest("Rack registration preserves persisted names and rejects unknown blocks");
         const auto chain = rack.save();
         constexpr std::array names { "NAM", "IR", "Compressor", "Overdrive", "Distortion", "Fuzz",
+                                     "TransparentOverdrive", "HighGainDistortion", "MetalDistortion",
                                      "GraphicEQ", "Chorus", "Phaser", "Flanger", "AnalogDelay", "Reverb" };
         expectEquals(chain.getNumChildren(), static_cast<int>(names.size()));
         for (size_t i = 0; i < names.size(); ++i)
@@ -469,7 +474,7 @@ private:
         expect(Presets::recall(processor, Presets::read(file.getFile())).wasOk());
         expect(processor.parameters.getParameter("monoInput")->getValue() == 0);
         expect(processor.parameters.getParameter("tunerReference")->getValue() == 0.25f);
-        expect(rack.items().size() == 12 && rack.items().front().key == nam);
+        expect(rack.items().size() == names.size() && rack.items().front().key == nam);
         const auto b = processor.rackB.items();
         expect(b.size() == 1 && b.front().key == second && b.front().delay->timeMs == 415);
         auto invalid = saved.createCopy();
@@ -1220,7 +1225,12 @@ private:
         beginTest("Drive pedals, independent channels and latency-aligned bypass");
         OverdriveBlock overdrive;
         DistortionBlock distortion;
-        const std::array<std::reference_wrapper<DriveBlock>, 2> driveBlocks { overdrive, distortion };
+        TransparentOverdriveBlock transparent;
+        HighGainDistortionBlock highGain;
+        MetalDistortionBlock metal;
+        const std::array<std::reference_wrapper<DriveBlock>, 5> driveBlocks {
+            overdrive, distortion, transparent, highGain, metal
+        };
         for (DriveBlock& block : driveBlocks)
         {
             for (const auto rate : { 44100.0, 48000.0, 88200.0, 96000.0 })
@@ -1281,16 +1291,53 @@ private:
             auto copy = block.duplicate();
             expect(copy->getTypeId() == block.getTypeId());
             expect(copy->getInstanceId() != block.getInstanceId());
-            expect(loud > response(0, 100, 0));
-            if (&block == &distortion)
-            {
-                expectWithinAbsoluteError(response(100, 0, 0), loud, 0.000001f);
-                expect(response(100, 50, -60) == 0.0f);
-            }
+            expect(loud > response(0, 100, 0), juce::String(block.getDisplayName().data()));
+            if (&block == &overdrive)
+                expectWithinAbsoluteError(response(100, 100, -60), loud * 0.001f, 0.000001f);
             else
+                expect(response(100, 50, -60) == 0.0f);
+            if (&block == &distortion)
+                expectWithinAbsoluteError(response(100, 0, 0), loud, 0.000001f);
+            else if (&block == &highGain)
+            {
+                const auto bright = response(100, 0, 0);
+                expect(bright > 2 * loud, "Filter open " + juce::String(bright) + " closed " + juce::String(loud));
+            }
+            else if (&block != &metal)
                 expect(loud > 2 * response(100, 0, 0));
             expectWithinAbsoluteError(response(100, 100, -6), loud * juce::Decibels::decibelsToGain(-6.0f), 0.0001f);
         }
+        beginTest("Metal EQ sweeps the centre frequency and provides independent boost and cut");
+        metal.prepare({ 48000, 4096, 1 });
+        const auto measure = [&](float hz)
+        {
+            metal.reset();
+            Buffer signal(1, 4096);
+            for (int n = 0; n < 4096; ++n)
+                signal.setSample(0, n, 0.001f * std::sin(juce::MathConstants<float>::twoPi * hz * n / 48000));
+            metal.process(ProcessingBlock::Audio(signal));
+            return signal.getRMSLevel(0, 2048, 2048);
+        };
+        auto& m = *metal.controls;
+        m.drive = 0;
+        m.levelDb = 0;
+        m.tone = 50;
+        const auto flat = measure(1000);
+        m.middle = 100;
+        expectWithinAbsoluteError(juce::Decibels::gainToDecibels(measure(1000) / flat), 15.f, 0.2f);
+        m.midFrequency = 0;
+        expect(measure(1000) < flat * 2);
+        m.midFrequency = 50;
+        m.middle = 0;
+        expectWithinAbsoluteError(juce::Decibels::gainToDecibels(measure(1000) / flat), -15.f, 0.2f);
+        m.middle = 50;
+        const auto bass = measure(60), top = measure(10000);
+        m.tone = 100;
+        expect(measure(60) > bass * 3);
+        m.tone = 50;
+        m.high = 100;
+        expect(measure(10000) > top * 3);
+
         beginTest("Pedal rack ordering, independent controls, persistence and latency");
         PluginProcessor processor;
         auto& rack = processor.rack;
@@ -1837,7 +1884,7 @@ int main(int argc, char** argv)
         if (output.createDirectory().failed())
             return 1;
         processor.parameters.getParameter("monoInput")->setValueNotifyingHost(1);
-        for (const auto* panel : { "empty-dual", "input", "tuner", "nam", "nam-pedal", "ir", "od", "dist", "comp", "eq", "reverb", "fuzz", "chorus", "phaser", "flanger", "delay", "dual" })
+        for (const auto* panel : { "empty-dual", "input", "tuner", "nam", "nam-pedal", "ir", "od", "dist", "transparent", "high-gain", "metal", "comp", "eq", "reverb", "fuzz", "chorus", "phaser", "flanger", "delay", "dual" })
         {
             if (std::string_view(panel) == "empty-dual")
                 processor.parameters.getParameter("monoInput")->setValueNotifyingHost(0);
@@ -1853,6 +1900,12 @@ int main(int argc, char** argv)
                 processor.rack.add(Rack::Type::overdrive);
             if (std::string_view(panel) == "dist")
                 processor.rack.add(Rack::Type::distortion);
+            if (std::string_view(panel) == "transparent")
+                processor.rack.add(Rack::Type::transparentOverdrive);
+            if (std::string_view(panel) == "high-gain")
+                processor.rack.add(Rack::Type::highGainDistortion);
+            if (std::string_view(panel) == "metal")
+                processor.rack.add(Rack::Type::metalDistortion);
             if (std::string_view(panel) == "comp")
                 processor.rack.add(Rack::Type::compressor);
             if (std::string_view(panel) == "eq")

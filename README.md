@@ -20,6 +20,14 @@ Click **Tuner** to tune one string at a time. It listens to the left input befor
 
 Switch to **Stereo** to process the left and right inputs separately. Each lane has its own level, pan, mute and bypass controls. **Copy A to B** gives you the same starting point on both sides.
 
+## Drive pedals
+
+- **Transparent Overdrive** (GOLD) takes inspiration from the Klon Centaur. Start with Gain near zero for a clean boost. Raising Gain blends in more of the clipped signal. Treble adjusts brightness.
+- **High-Gain Distortion** (HI-GAIN) follows the Pro Co RAT 2 layout. Turn Filter clockwise to tame the high end after clipping.
+- **Metal Distortion** (METAL) uses two gain stages inspired by the Boss MT-2 Metal Zone. Start with Low, High and Middle at 5. Turn Middle down for a scoop or up for a boost, then sweep Mid Freq from 200 Hz to 5 kHz. At Middle 5 the frequency control has no effect.
+
+These are approximate digital models. Match the volume against bypass before comparing sounds, especially with boosted EQ.
+
 ## NAM levels
 
 **Input calibration** is off by default. Enable it separately on each NAM block that has input level metadata. The interface reference is shared across all captures. Set the interface reference to the input level in dBu that reaches 0 dBFS at your current gain setting.

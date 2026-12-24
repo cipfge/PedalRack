@@ -29,6 +29,9 @@ File themeFile()
 
 String pedalName(Rack::Type type)
 {
+    if (type == Rack::Type::transparentOverdrive) return "Transparent Overdrive";
+    if (type == Rack::Type::highGainDistortion) return "High-Gain Distortion";
+    if (type == Rack::Type::metalDistortion) return "Metal Distortion";
     if (type == Rack::Type::reverb) return "Reverb";
     if (type == Rack::Type::fuzz) return "Fuzz";
     if (type == Rack::Type::chorus) return "Chorus";
@@ -42,6 +45,9 @@ String pedalName(Rack::Type type)
 
 RackLook::PedalArt pedalArt(Rack::Type type)
 {
+    if (type == Rack::Type::transparentOverdrive) return { "GOLD", Colour(0xffbf892f), 3 };
+    if (type == Rack::Type::highGainDistortion) return { "HI-GAIN", Colour(0xff28272b), 3 };
+    if (type == Rack::Type::metalDistortion) return { "METAL", Colour(0xff303238), 4 };
     if (type == Rack::Type::nam) return { "NAM", Colour(0xff7546bc), 3 };
     if (type == Rack::Type::reverb) return { "VERB", Colour(0xff454d64), 3 };
     if (type == Rack::Type::fuzz) return { "FUZZ", Colour(0xff188e97), 2 };
@@ -187,7 +193,12 @@ private:
     ToggleButton modulation { "MOD" };
     std::shared_ptr<EQControls> eq;
     std::array<Slider, EQControls::keys.size()> eqSliders;
-    std::array<Slider, 3> pedalSliders;
+    std::array<Slider, 6> pedalSliders;
+    std::atomic<float>& driveParameter(size_t i) const
+    {
+        return *std::array { &pedal->drive, &pedal->tone, &pedal->levelDb,
+                             &pedal->middle, &pedal->midFrequency, &pedal->high }[i];
+    }
     ToggleButton calibrate { "Input calibration" };
     ComboBox outputMode;
     ToggleButton namEQSwitch { "EQ" };
@@ -502,6 +513,17 @@ PluginEditor::View::View(PluginProcessor& p, Theme style)
         slider.setRange(0, 10, 0.1);
         slider.setNumDecimalPlacesToDisplay(1);
         slider.setDoubleClickReturnValue(true, 5.0);
+        if (i == 4)
+        {
+            slider.textFromValueFunction = [](double v)
+            {
+                return String(roundToInt(200 * std::pow(25., v / 10))) + " Hz";
+            };
+            slider.valueFromTextFunction = [](const String& s)
+            {
+                return 10 * std::log(std::clamp(s.getDoubleValue(), 200., 5000.) / 200.) / std::log(25.);
+            };
+        }
         slider.onValueChange = [this, i]
         {
             if (!pedal && !compressor && !reverb && !chorus)
@@ -519,7 +541,7 @@ PluginEditor::View::View(PluginProcessor& p, Theme style)
             else if (compressor)
                 compressor->sensitivity = v;
             else
-                (i == 0 ? pedal->drive : pedal->tone) = v * 10.0f;
+                driveParameter(i) = v * 10.0f;
             changed();
         };
     }
@@ -845,15 +867,25 @@ void PluginEditor::View::refresh()
     const bool fuzz = row && row->type == Rack::Type::fuzz;
     fuzzBuffer.setVisible(fuzz);
     fuzzBuffer.setToggleState(fuzz && pedal->buffered.load(), dontSendNotification);
+    const bool metal = row && row->type == Rack::Type::metalDistortion;
     const bool twoKnobs = chorus || fuzz || compressor || (row && row->type == Rack::Type::distortion);
     for (size_t n = 0; n < pedalSliders.size(); ++n)
     {
         auto& slider = pedalSliders[n];
-        slider.setVisible((pedal || compressor || chorus || reverb) && !(twoKnobs && n == 1));
+        slider.setVisible(metal || (n < 3 && (pedal || compressor || chorus || reverb) && !(twoKnobs && n == 1)));
         if (!slider.isVisible())
             continue;
-        const int x = twoKnobs ? (n == 2 ? 447 : 797) : 400 + static_cast<int>(n) * 233;
-        slider.setBounds(x, 444, 170, 181);
+        if (metal)
+        {
+            // Level, Low, High, Middle, Mid Freq, Distortion.
+            constexpr std::array columns { 5, 1, 0, 3, 4, 2 };
+            slider.setBounds(350 + columns[n] * 126, 452, 120, 162);
+        }
+        else
+        {
+            const int x = twoKnobs ? (n == 2 ? 447 : 797) : 400 + static_cast<int>(n) * 233;
+            slider.setBounds(x, 444, 170, 181);
+        }
         if (slider.isMouseButtonDown())
             continue;
         if (chorus)
@@ -868,7 +900,7 @@ void PluginEditor::View::refresh()
         else if (compressor)
             slider.setValue(compressor->sensitivity.load(), dontSendNotification);
         else
-            slider.setValue((n == 0 ? pedal->drive : pedal->tone).load() / 10.0f, dontSendNotification);
+            slider.setValue(driveParameter(n).load() / 10.0f, dontSendNotification);
     }
     const bool space = rows.size() < SignalChain::capacity;
     const bool overflow = !two && count > tileCount();
@@ -1281,13 +1313,16 @@ void PluginEditor::View::drawPanel(Graphics& g)
                 text(g, labels[i], delaySliders[i].getBounds().withY(405).withHeight(36), 20);
             return;
         }
-        std::array names { "Drive", "Tone", "Level" };
+        std::array<const char*, 6> names { "Drive", "Tone", "Level" };
         switch (row.type)
         {
             case Rack::Type::chorus:     names = { "Depth", "", "Rate" }; break;
             case Rack::Type::fuzz:       names = { "Fuzz", "", "Volume" }; break;
             case Rack::Type::reverb:     names = { "E.Level", "Tone", "Time" }; break;
             case Rack::Type::compressor: names = { "Sensitivity", "", "Output" }; break;
+            case Rack::Type::transparentOverdrive: names = { "Gain", "Treble", "Output" }; break;
+            case Rack::Type::highGainDistortion: names = { "Distortion", "Filter", "Volume" }; break;
+            case Rack::Type::metalDistortion: names = { "Distortion", "Low", "Level", "Middle", "Mid Freq", "High" }; break;
             case Rack::Type::distortion: names = { "Distortion", "", "Output" }; break;
             default: break;
         }
@@ -1498,7 +1533,10 @@ void PluginEditor::View::showMenu(bool adding, bool front)
     {
         menu.addItem(10, "Compressor");
         menu.addItem(8, "Overdrive");
+        menu.addItem(19, "Transparent Overdrive");
         menu.addItem(9, "Distortion");
+        menu.addItem(20, "High-Gain Distortion");
+        menu.addItem(21, "Metal Distortion");
         menu.addItem(14, "Fuzz");
         menu.addSeparator();
         menu.addItem(18, "NAM Pedal Capture");
@@ -1542,6 +1580,9 @@ void PluginEditor::View::showMenu(bool adding, bool front)
                 case 10: safe->add(Rack::Type::compressor, front); break;
                 case 8: safe->add(Rack::Type::overdrive, front); break;
                 case 9: safe->add(Rack::Type::distortion, front); break;
+                case 19: safe->add(Rack::Type::transparentOverdrive, front); break;
+                case 20: safe->add(Rack::Type::highGainDistortion, front); break;
+                case 21: safe->add(Rack::Type::metalDistortion, front); break;
                 case 3: safe->load.triggerClick(); break;
                 case 4: safe->copy.triggerClick(); break;
                 case 5: safe->up.triggerClick(); break;
