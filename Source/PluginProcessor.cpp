@@ -13,7 +13,7 @@ static juce::AudioProcessorValueTreeState::ParameterLayout makeLayout()
     };
     add("inputGain", "Input Gain", -24, 24, 0, "dB");
     layout.add(std::make_unique<juce::AudioParameterBool>(
-        juce::ParameterID { "gateEnabled", 1 }, "Gate Enabled", false));
+        juce::ParameterID { "gateEnabled", 1 }, "Gate Enabled", true));
     add("gateThreshold", "Gate Threshold", -90, 0, -60, "dB");
     add("gateAttack", "Gate Attack", 0.1f, 100, 2, "ms", 0.4f);
     add("gateRelease", "Gate Release", 5, 1000, 150, "ms", 0.5f);

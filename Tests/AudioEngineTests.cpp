@@ -494,7 +494,7 @@ private:
         beginTest("Rack preset files restore input, gate and master output while older files leave them alone");
         constexpr std::array ids { "inputGain", "gateEnabled", "gateThreshold", "gateAttack",
                                    "gateRelease", "gateHysteresis", "outputGain" };
-        constexpr std::array values { 4.5f, 1.f, -48.f, 3.25f, 230.f, 9.f, -7.5f };
+        constexpr std::array values { 4.5f, 0.f, -48.f, 3.25f, 230.f, 9.f, -7.5f };
         const auto before = Presets::capture(processor);
         auto legacy = before.createCopy();
         for (size_t i = 0; i < ids.size(); ++i)
@@ -899,12 +899,13 @@ private:
                 expect(control && control->isEnabled() == (on || juce::String(id) == "inputGain"), id);
             }
         };
-        check(false);
         auto* gate = processor.parameters.getParameter("gateEnabled");
-        gate->setValueNotifyingHost(1.0f);
+        expect(gate->getValue() == 1.0f);
         check(true);
         gate->setValueNotifyingHost(0.0f);
         check(false);
+        gate->setValueNotifyingHost(1.0f);
+        check(true);
     }
 
     void dragPlacement()
@@ -1124,6 +1125,7 @@ private:
             auto* p = processor.parameters.getParameter(id);
             p->setValueNotifyingHost(p->convertTo0to1(value));
         };
+        set("gateEnabled", 0);
         set("monoInput", 0);
         Buffer audio(2, 513);
         juce::MidiBuffer midi;
@@ -1392,6 +1394,7 @@ private:
         {
             PluginProcessor processor;
             processor.parameters.getParameter("monoInput")->setValueNotifyingHost(0);
+            processor.parameters.getParameter("gateEnabled")->setValueNotifyingHost(0);
             processor.prepareToPlay(48000, 64);
             Buffer audio(2, 128);
             audio.clear();
@@ -1836,7 +1839,7 @@ private:
         juce::MidiBuffer midi;
         fill(audio, 0.125f);
         source.processBlock(audio, midi);
-        expect(audio.getSample(0, 0) == 0.125f && audio.getSample(1, 127) == 0.125f);
+        expect(audio.getSample(0, 0) < 0.125f && audio.getSample(1, 127) == 0.125f);
         beginTest("Stereo and left mono input with a smoothed transition");
         const auto run = [&]
         {
