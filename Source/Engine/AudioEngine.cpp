@@ -16,6 +16,8 @@ void AudioEngine::prepare(ProcessingBlock::Spec spec)
     warmup = !dual && laneRestoring(false) ? warmupLength : 0;
     input.prepare(spec);
     output.prepare(spec);
+    for (auto& stamp : lastClip)
+        stamp.store(0, std::memory_order_relaxed);
     blocks.prepare(spec);
     reportedLatency.store(latencySamples());
 }
@@ -33,6 +35,16 @@ void AudioEngine::reset() noexcept
     lower.reset();
     mixer.reset();
     output.reset();
+    for (auto& stamp : lastClip)
+        stamp.store(0, std::memory_order_relaxed);
+}
+
+bool AudioEngine::outputClipped(size_t channel) const noexcept
+{
+    if (channel >= lastClip.size())
+        return false;
+    const auto stamp = lastClip[channel].load(std::memory_order_relaxed);
+    return stamp != 0 && juce::Time::getHighResolutionTicks() - stamp < 2 * juce::Time::getHighResolutionTicksPerSecond();
 }
 
 void AudioEngine::process(juce::AudioBuffer<float>& buffer, juce::SmoothedValue<float>* outputTrim) noexcept
@@ -123,4 +135,8 @@ void AudioEngine::process(juce::AudioBuffer<float>& buffer, juce::SmoothedValue<
     }
     input.level.publish();
     output.level.publish();
+    // Keep brief full-scale hits visible between editor polls, even if playback stops.
+    for (size_t ch = 0; ch < lastClip.size(); ++ch)
+        if (outputPeak(ch) >= 1.0f)
+            lastClip[ch].store(juce::Time::getHighResolutionTicks(), std::memory_order_relaxed);
 }

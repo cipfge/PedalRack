@@ -34,6 +34,7 @@ public:
     SignalChain& chain(bool second = false) noexcept { return second ? lower : blocks; }
     float inputPeak(size_t channel) const noexcept { return input.level.peak(channel); }
     float outputPeak(size_t channel) const noexcept { return output.level.peak(channel); }
+    bool outputClipped(size_t channel) const noexcept;
 
 private:
     InputBlock input;
@@ -48,6 +49,7 @@ private:
     juce::SmoothedValue<float> routeGain;
     std::atomic<int> reportedLatency { 0 };
     OutputBlock output;
+    std::array<std::atomic<juce::int64>, 2> lastClip {};
     std::array<std::atomic<bool>, 2> restoring {};
     juce::SmoothedValue<float> resume;
     int warmup = 0, warmupLength = 0;

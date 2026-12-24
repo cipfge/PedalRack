@@ -180,6 +180,7 @@ private:
     Image amp, cabinet;
     int first = 0, drop = -1, tick = 0;
     std::array<float, 4> levels {};
+    std::array<bool, 2> clipped {};
     ComboBox theme;
     TextButton remove { "Remove" }, copy { "Duplicate" },
                up { "Move left" }, down { "Move right" }, load, prev { "<" }, next { ">" };
@@ -629,6 +630,8 @@ void PluginEditor::View::timerCallback()
         const auto peak = i < 2 ? owner.engine.inputPeak(i) : owner.engine.outputPeak(i - 2);
         levels[i] = std::max(peak, levels[i] * 0.88f);
     }
+    for (size_t ch = 0; ch < clipped.size(); ++ch)
+        clipped[ch] = owner.engine.outputClipped(ch);
     repaint(0, 60, 115, 265);
     repaint(1005, 60, 115, 265);
     if (compressor)
@@ -839,9 +842,21 @@ void PluginEditor::View::drawMeters(Graphics& g, int x, bool input)
     const bool monoInput = input && !two;
     const int channels = monoInput ? 1 : 2;
     const bool active = selected == (input ? inputKey : outputKey);
+    const auto heading = [&]
+    {
+        if (!input && (clipped[0] || clipped[1]))
+        {
+            const auto label = clipped[0] && clipped[1] ? "CLIP L+R" : clipped[0] ? "CLIP L" : "CLIP R";
+            g.setColour(Colour(0xffd43339));
+            g.fillRoundedRectangle(x + 10.f, 79.f, 84.f, 24.f, 5.f);
+            text(g, label, { x, 79, 104, 24 }, 16);
+        }
+        else
+            text(g, input ? "INPUT" : "OUTPUT", { x, 80, 104, 24 }, 17, active ? look.accent() : Colours::white);
+    };
     if (look.minimal)
     {
-        text(g, input ? "INPUT" : "OUTPUT", { x, 80, 104, 24 }, 17, active ? look.accent() : Colours::white);
+        heading();
         for (int c = 0; c < channels; ++c)
         {
             const auto db = Decibels::gainToDecibels(levels[static_cast<size_t>(c + (input ? 0 : 2))]);
@@ -859,7 +874,7 @@ void PluginEditor::View::drawMeters(Graphics& g, int x, bool input)
     g.fillRoundedRectangle(x + 4.0f, 72, 96, 238, 9);
     g.setColour(active ? look.accent() : RackLook::line);
     g.drawRoundedRectangle(x + 4.0f, 72, 96, 238, 9, 1.3f);
-    text(g, input ? "INPUT" : "OUTPUT", { x, 80, 104, 24 }, 17, active ? look.accent() : Colours::white);
+    heading();
     for (int db : { 0, -6, -12, -18, -24, -36, -48, -60 })
         text(g, String(db), { x + 7, 103 - db * 168 / 60, 30, 14 }, 12, RackLook::muted, Justification::centredRight);
     for (int c = 0; c < channels; ++c)
@@ -1110,7 +1125,9 @@ void PluginEditor::View::drawPanel(Graphics& g)
             {
                 const int x = c == 0 ? 264 : 706;
                 const auto db = Decibels::gainToDecibels(levels[static_cast<size_t>(c + 2)]);
-                text(g, c ? "RIGHT PEAK" : "LEFT PEAK", { x, 466, 150, 25 }, 15, RackLook::muted);
+                const bool clip = clipped[static_cast<size_t>(c)];
+                const auto label = clip ? (c ? "RIGHT CLIP" : "LEFT CLIP") : (c ? "RIGHT PEAK" : "LEFT PEAK");
+                text(g, label, { x, 466, 150, 25 }, 15, clip ? Colour(0xffff5654) : RackLook::muted);
                 text(g, Decibels::toString(db, 1, -60.0f), { x, 497, 150, 47 }, 30,
                      db >= 0 ? Colour(0xffff5654) : look.accent());
             }

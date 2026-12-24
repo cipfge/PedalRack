@@ -1243,6 +1243,38 @@ private:
 
     void dynamics()
     {
+        beginTest("Output clip holds a single full-scale hit across quiet buffers in both themes");
+        {
+            PluginProcessor processor;
+            processor.parameters.getParameter("monoInput")->setValueNotifyingHost(0);
+            processor.prepareToPlay(48000, 64);
+            Buffer audio(2, 128);
+            audio.clear();
+            audio.setSample(0, 0, 0.999f);
+            audio.setSample(1, 0, -1.25f);
+            processor.engine.process(audio);
+            expect(audio.getSample(1, 0) == -1.25f);
+            for (int i = 0; i < 30; ++i)
+            {
+                audio.clear();
+                processor.engine.process(audio);
+            }
+            expect(!processor.engine.outputClipped(0) && processor.engine.outputClipped(1));
+            expect(processor.engine.outputPeak(1) == 0);
+            for (auto style : { PluginEditor::Theme::classic, PluginEditor::Theme::minimalistic })
+            {
+                PluginEditor editor(processor, style);
+                auto* view = editor.getChildComponent(0);
+                const auto image = view->createComponentSnapshot(view->getLocalBounds());
+                expect(image.getPixelAt(1022, 90) == juce::Colour(0xffd43339));
+            }
+            audio.setSample(0, 127, 1.f);
+            processor.engine.process(audio);
+            expect(processor.engine.outputClipped(0) && processor.engine.outputClipped(1));
+            processor.engine.reset();
+            expect(!processor.engine.outputClipped(0) && !processor.engine.outputClipped(1));
+        }
+
         beginTest("Gain accuracy, no limiter, peak measurements and ramps");
         Fixture f;
         Buffer b(2, 1200);
