@@ -3,6 +3,7 @@
 #include "Presets.h"
 #include "UI/TunerPanel.h"
 #include "DSP/OverdriveBlock.h"
+#include "DSP/BluesOverdriveBlock.h"
 #include "DSP/TransparentOverdriveBlock.h"
 #include "DSP/HighGainDistortionBlock.h"
 #include "DSP/MetalDistortionBlock.h"
@@ -414,7 +415,7 @@ private:
         expect(!rack.pedalPreset(nam).isValid() && !rack.pedalPreset(ir).isValid());
         juce::TemporaryFile file(".prpreset");
         for (auto type : { Type::compressor, Type::overdrive, Type::distortion, Type::fuzz,
-                           Type::transparentOverdrive, Type::highGainDistortion, Type::metalDistortion,
+                           Type::bluesOverdrive, Type::transparentOverdrive, Type::highGainDistortion, Type::metalDistortion,
                            Type::eq, Type::chorus, Type::phaser, Type::flanger, Type::delay, Type::reverb })
         {
             const auto key = rack.add(type);
@@ -444,7 +445,7 @@ private:
         beginTest("Rack registration preserves persisted names and rejects unknown blocks");
         const auto chain = rack.save();
         constexpr std::array names { "NAM", "IR", "Compressor", "Overdrive", "Distortion", "Fuzz",
-                                     "TransparentOverdrive", "HighGainDistortion", "MetalDistortion",
+                                     "BluesOverdrive", "TransparentOverdrive", "HighGainDistortion", "MetalDistortion",
                                      "GraphicEQ", "Chorus", "Phaser", "Flanger", "AnalogDelay", "Reverb" };
         expectEquals(chain.getNumChildren(), static_cast<int>(names.size()));
         for (size_t i = 0; i < names.size(); ++i)
@@ -1225,11 +1226,12 @@ private:
         beginTest("Drive pedals, independent channels and latency-aligned bypass");
         OverdriveBlock overdrive;
         DistortionBlock distortion;
+        BluesOverdriveBlock blues;
         TransparentOverdriveBlock transparent;
         HighGainDistortionBlock highGain;
         MetalDistortionBlock metal;
-        const std::array<std::reference_wrapper<DriveBlock>, 5> driveBlocks {
-            overdrive, distortion, transparent, highGain, metal
+        const std::array<std::reference_wrapper<DriveBlock>, 6> driveBlocks {
+            overdrive, distortion, blues, transparent, highGain, metal
         };
         for (DriveBlock& block : driveBlocks)
         {
@@ -1884,7 +1886,7 @@ int main(int argc, char** argv)
         if (output.createDirectory().failed())
             return 1;
         processor.parameters.getParameter("monoInput")->setValueNotifyingHost(1);
-        for (const auto* panel : { "empty-dual", "input", "tuner", "nam", "nam-pedal", "ir", "od", "dist", "transparent", "high-gain", "metal", "comp", "eq", "reverb", "fuzz", "chorus", "phaser", "flanger", "delay", "dual" })
+        for (const auto* panel : { "empty-dual", "input", "tuner", "nam", "nam-pedal", "ir", "od", "dist", "blues", "transparent", "high-gain", "metal", "comp", "eq", "reverb", "fuzz", "chorus", "phaser", "flanger", "delay", "dual" })
         {
             if (std::string_view(panel) == "empty-dual")
                 processor.parameters.getParameter("monoInput")->setValueNotifyingHost(0);
@@ -1900,8 +1902,13 @@ int main(int argc, char** argv)
                 processor.rack.add(Rack::Type::overdrive);
             if (std::string_view(panel) == "dist")
                 processor.rack.add(Rack::Type::distortion);
+            if (std::string_view(panel) == "blues")
+                processor.rack.add(Rack::Type::bluesOverdrive);
             if (std::string_view(panel) == "transparent")
+            {
+                processor.rack.remove(processor.rack.items().back().key);
                 processor.rack.add(Rack::Type::transparentOverdrive);
+            }
             if (std::string_view(panel) == "high-gain")
                 processor.rack.add(Rack::Type::highGainDistortion);
             if (std::string_view(panel) == "metal")

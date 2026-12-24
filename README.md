@@ -22,6 +22,7 @@ Switch to **Stereo** to process the left and right inputs separately. Each lane 
 
 ## Drive pedals
 
+- **Blues Overdrive** (BLUES) is inspired by the Boss BD-2. Set Gain around halfway and roll back your guitar volume for a cleaner sound. Tone controls brightness and Level sets the output.
 - **Transparent Overdrive** (GOLD) takes inspiration from the Klon Centaur. Start with Gain near zero for a clean boost. Raising Gain blends in more of the clipped signal. Treble adjusts brightness.
 - **High-Gain Distortion** (HI-GAIN) follows the Pro Co RAT 2 layout. Turn Filter clockwise to tame the high end after clipping.
 - **Metal Distortion** (METAL) uses two gain stages inspired by the Boss MT-2 Metal Zone. Start with Low, High and Middle at 5. Turn Middle down for a scoop or up for a boost, then sweep Mid Freq from 200 Hz to 5 kHz. At Middle 5 the frequency control has no effect.

@@ -29,6 +29,7 @@ File themeFile()
 
 String pedalName(Rack::Type type)
 {
+    if (type == Rack::Type::bluesOverdrive) return "Blues Overdrive";
     if (type == Rack::Type::transparentOverdrive) return "Transparent Overdrive";
     if (type == Rack::Type::highGainDistortion) return "High-Gain Distortion";
     if (type == Rack::Type::metalDistortion) return "Metal Distortion";
@@ -45,6 +46,7 @@ String pedalName(Rack::Type type)
 
 RackLook::PedalArt pedalArt(Rack::Type type)
 {
+    if (type == Rack::Type::bluesOverdrive) return { "BLUES", Colour(0xff2255aa), 3 };
     if (type == Rack::Type::transparentOverdrive) return { "GOLD", Colour(0xffbf892f), 3 };
     if (type == Rack::Type::highGainDistortion) return { "HI-GAIN", Colour(0xff28272b), 3 };
     if (type == Rack::Type::metalDistortion) return { "METAL", Colour(0xff303238), 4 };
@@ -883,7 +885,8 @@ void PluginEditor::View::refresh()
         }
         else
         {
-            const int x = twoKnobs ? (n == 2 ? 447 : 797) : 400 + static_cast<int>(n) * 233;
+            const int column = row && row->type == Rack::Type::bluesOverdrive ? 2 - static_cast<int>(n) : static_cast<int>(n);
+            const int x = twoKnobs ? (n == 2 ? 447 : 797) : 400 + column * 233;
             slider.setBounds(x, 444, 170, 181);
         }
         if (slider.isMouseButtonDown())
@@ -1320,6 +1323,7 @@ void PluginEditor::View::drawPanel(Graphics& g)
             case Rack::Type::fuzz:       names = { "Fuzz", "", "Volume" }; break;
             case Rack::Type::reverb:     names = { "E.Level", "Tone", "Time" }; break;
             case Rack::Type::compressor: names = { "Sensitivity", "", "Output" }; break;
+            case Rack::Type::bluesOverdrive: names = { "Gain", "Tone", "Level" }; break;
             case Rack::Type::transparentOverdrive: names = { "Gain", "Treble", "Output" }; break;
             case Rack::Type::highGainDistortion: names = { "Distortion", "Filter", "Volume" }; break;
             case Rack::Type::metalDistortion: names = { "Distortion", "Low", "Level", "Middle", "Mid Freq", "High" }; break;
@@ -1533,6 +1537,7 @@ void PluginEditor::View::showMenu(bool adding, bool front)
     {
         menu.addItem(10, "Compressor");
         menu.addItem(8, "Overdrive");
+        menu.addItem(22, "Blues Overdrive");
         menu.addItem(19, "Transparent Overdrive");
         menu.addItem(9, "Distortion");
         menu.addItem(20, "High-Gain Distortion");
@@ -1580,6 +1585,7 @@ void PluginEditor::View::showMenu(bool adding, bool front)
                 case 10: safe->add(Rack::Type::compressor, front); break;
                 case 8: safe->add(Rack::Type::overdrive, front); break;
                 case 9: safe->add(Rack::Type::distortion, front); break;
+                case 22: safe->add(Rack::Type::bluesOverdrive, front); break;
                 case 19: safe->add(Rack::Type::transparentOverdrive, front); break;
                 case 20: safe->add(Rack::Type::highGainDistortion, front); break;
                 case 21: safe->add(Rack::Type::metalDistortion, front); break;

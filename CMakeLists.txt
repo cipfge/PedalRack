@@ -98,6 +98,8 @@ target_sources(PedalRack PRIVATE
     Source/DSP/CompressorBlock.cpp
     Source/DSP/DriveBlock.h
     Source/DSP/DriveBlock.cpp
+    Source/DSP/BluesOverdriveBlock.h
+    Source/DSP/BluesOverdriveBlock.cpp
     Source/DSP/TransparentOverdriveBlock.h
     Source/DSP/TransparentOverdriveBlock.cpp
     Source/DSP/HighGainDistortionBlock.h

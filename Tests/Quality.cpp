@@ -1,5 +1,6 @@
 #include "Engine/Rack.h"
 #include "DSP/OverdriveBlock.h"
+#include "DSP/BluesOverdriveBlock.h"
 #include "DSP/TransparentOverdriveBlock.h"
 #include "DSP/HighGainDistortionBlock.h"
 #include "DSP/MetalDistortionBlock.h"
@@ -51,11 +52,12 @@ void drives()
     OverdriveBlock od;
     DistortionBlock distortion;
     FuzzBlock fuzz;
+    BluesOverdriveBlock blues;
     TransparentOverdriveBlock transparent;
     HighGainDistortionBlock highGain;
     MetalDistortionBlock metal;
     std::cout << "pedal,drive,hz,inputPeakDb,gainRmsDb,outputPeakDb,residualPercent\n";
-    for (DriveBlock* block : std::array<DriveBlock*, 6> { &od, &distortion, &fuzz, &transparent, &highGain, &metal })
+    for (DriveBlock* block : std::array<DriveBlock*, 7> { &od, &distortion, &fuzz, &blues, &transparent, &highGain, &metal })
         for (float drive : { 0.f, 50.f, 100.f })
         {
             block->controls->drive = drive;
@@ -82,6 +84,12 @@ void drives()
                     if (fundamental <= 0)
                         throw std::runtime_error("Missing fundamental");
                     const double gain = db(std::sqrt(2 * power / length) / peak);
+                    if (block == &blues && drive == 50 && hz == 440)
+                    {
+                        const double ratio = std::sqrt(residual / fundamental);
+                        if (level == -36) check(ratio < 0.02, "Blues cleanup at low input");
+                        if (level == -12) check(ratio > 0.08, "Blues breakup at high input");
+                    }
                     if (block == &distortion && drive == 50 && hz == 440 && level == -12)
                         check(gain > -3 && gain < 0, "Distortion output compensation");
                     std::cout << block->getTypeId() << ',' << drive << ',' << hz << ',' << level << ','
