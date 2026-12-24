@@ -149,6 +149,40 @@ private:
 
     void fuzz()
     {
+        beginTest("Fuzz sweep changes harmonic content at different input levels");
+        for (const float peak : { 0.01f, 0.05f, 0.25f })
+        {
+            FuzzBlock fuzzPedal;
+            fuzzPedal.prepare({ 48000, 4800, 1 });
+            Buffer tone(1, 4800);
+            const auto measure = [&](float drive)
+            {
+                fuzzPedal.controls->drive = drive;
+                for (int n = 0; n < 4800; ++n)
+                    tone.setSample(0, n, peak * static_cast<float>(std::sin(juce::MathConstants<double>::twoPi * n / 240)));
+                fuzzPedal.process(ProcessingBlock::Audio(tone));
+                // Remove the 200 Hz fundamental over ten complete periods.
+                double power = 0, real = 0, imag = 0;
+                for (int n = 2400; n < 4800; ++n)
+                {
+                    const double x = tone.getSample(0, n);
+                    const double angle = juce::MathConstants<double>::twoPi * n / 240;
+                    power += x * x;
+                    real += x * std::cos(angle);
+                    imag += x * std::sin(angle);
+                }
+                const auto fundamental = (real * real + imag * imag) / 1200;
+                const auto distortion = std::sqrt(std::max(0.0, power / fundamental - 1));
+                logMessage("Fuzz peak " + juce::String(peak) + " drive " + juce::String(drive)
+                           + " THD% " + juce::String(100 * distortion, 2));
+                return distortion;
+            };
+            const auto minimum = measure(0);
+            const auto middle = measure(50);
+            const auto maximum = measure(100);
+            expect(maximum > 0.20 && maximum > minimum + 0.15 && middle > minimum && maximum > middle);
+        }
+
         beginTest("Fuzz input loading, drive, channel isolation and latency");
         const auto render = [this](float drive, bool buffered)
         {
@@ -170,6 +204,23 @@ private:
         auto& rack = processor.rack;
         const auto key = rack.add(Rack::Type::fuzz);
         auto settings = rack.items().front().pedal;
+        beginTest("Fuzz editor maps both knobs across their full range");
+        {
+            PluginEditor editor(processor, PluginEditor::Theme::classic);
+            auto* view = editor.getChildComponent(0);
+            auto* volume = dynamic_cast<juce::Slider*>(view->getComponentAt(530, 500));
+            auto* drive = dynamic_cast<juce::Slider*>(view->getComponentAt(880, 500));
+            expect(volume && drive);
+            if (volume && drive)
+            {
+                volume->setValue(0, juce::sendNotificationSync);
+                drive->setValue(0, juce::sendNotificationSync);
+                expect(settings->levelDb == -60 && settings->drive == 0);
+                volume->setValue(10, juce::sendNotificationSync);
+                drive->setValue(10, juce::sendNotificationSync);
+                expect(settings->levelDb == 12 && settings->drive == 100);
+            }
+        }
         settings->buffered = true;
         settings->drive = 83;
         rack.duplicate(key);
