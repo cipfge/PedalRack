@@ -25,6 +25,8 @@ constexpr ModelCase models[] {
     { "A2.nam", "A2-Full", false }, { "A2.nam", "A2-Lite", true }
 };
 
+}
+
 bool makeCab(const juce::File& file)
 {
     Buffer taps(1, 2048);
@@ -40,6 +42,8 @@ bool makeCab(const juce::File& file)
     return writer && writer->writeFromAudioSampleBuffer(taps, 0, taps.getNumSamples());
 }
 
+namespace
+{
 struct Rig
 {
     std::atomic<float> zero { 0 }, attack { 2 }, release { 50 };

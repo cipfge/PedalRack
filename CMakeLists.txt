@@ -121,7 +121,8 @@ target_link_libraries(PedalRack
 
 include(CTest)
 if(BUILD_TESTING)
-    add_executable(PedalRackTests Tests/AudioEngineTests.cpp Tests/IRBlockTests.cpp Tests/RateTests.cpp)
+    add_executable(PedalRackTests Tests/AudioEngineTests.cpp Tests/IRBlockTests.cpp Tests/RateTests.cpp
+                   Tests/Performance.cpp Tests/Quality.cpp)
     target_link_libraries(PedalRackTests PRIVATE PedalRack)
     target_include_directories(PedalRackTests PRIVATE Source External/JUCE/modules)
     target_compile_definitions(PedalRackTests PRIVATE JUCE_GLOBAL_MODULE_SETTINGS_INCLUDED=1)

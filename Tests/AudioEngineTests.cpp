@@ -1534,10 +1534,16 @@ private:
 }
 
 int benchmarkRates();
+int profilePerformance();
+int measureQuality();
 
 int main(int argc, char** argv)
 {
     juce::ScopedJuceInitialiser_GUI juce;
+    if (argc == 2 && std::string_view(argv[1]) == "--quality")
+        return measureQuality();
+    if (argc == 2 && std::string_view(argv[1]) == "--profile")
+        return profilePerformance();
     if (argc == 2 && std::string_view(argv[1]) == "--benchmark")
         return benchmarkRates();
     if (argc == 3 && std::string_view(argv[1]) == "--preview")
