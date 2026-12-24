@@ -1,4 +1,5 @@
 #include "PluginEditor.h"
+#include "Presets.h"
 #include "UI/TunerPanel.h"
 #include "PluginProcessor.h"
 #include <RackArt.h>
@@ -111,6 +112,11 @@ private:
 
     RackLook look;
     PluginProcessor& owner;
+    TextButton rackPresets { "Rack presets" }, effectPresets { "Effect presets" };
+    ValueTree previousRack;
+    void presetMenu(bool global);
+    void choosePresetFile(bool save, const File&, const ValueTree&, const Rack::Key&, bool bottom);
+    void applyPreset(const ValueTree&, const Rack::Key&, bool bottom);
     TextButton tunerButton { "Tuner" };
     TunerPanel tunerPanel { owner.tuner, look };
     AudioProcessorValueTreeState::SliderAttachment tunerReference { owner.parameters, "tunerReference", tunerPanel.reference };
@@ -227,7 +233,13 @@ PluginEditor::View::View(PluginProcessor& p, Theme style)
     enabled.setBounds(30, 341, 50, 42);
     mono.onClick = [this] { refresh(); };
     addChildComponent(copyLane);
-    copyLane.setBounds(433, 11, 142, 34);
+    copyLane.setBounds(485, 11, 125, 34);
+    addAndMakeVisible(rackPresets);
+    rackPresets.setBounds(323, 11, 150, 34);
+    rackPresets.onClick = [this] { presetMenu(true); };
+    addChildComponent(effectPresets);
+    effectPresets.setBounds(430, 345, 178, 34);
+    effectPresets.onClick = [this] { presetMenu(false); };
     copyLane.onClick = [this] { copyUpper(); };
     for (size_t i = 0; i < strips.size(); ++i)
     {
@@ -514,7 +526,7 @@ PluginEditor::View::View(PluginProcessor& p, Theme style)
             file.replaceWithText(theme.getText());
     };
     addAndMakeVisible(tunerButton);
-    tunerButton.setBounds(244, 11, 132, 34);
+    tunerButton.setBounds(210, 11, 105, 34);
     addChildComponent(tunerPanel);
     tunerPanel.setBounds(8, 330, 1104, 321);
     tunerButton.onClick = [this]
@@ -673,6 +685,7 @@ void PluginEditor::View::refresh()
     }
     const auto i = index();
     const auto* row = i >= 0 ? &rows[static_cast<size_t>(i)] : nullptr;
+    effectPresets.setVisible(row && row->isPedal());
     ir = row ? row->ir : nullptr;
     pedal = row ? row->pedal : nullptr;
     compressor = row ? row->compressor : nullptr;
@@ -1231,8 +1244,6 @@ void PluginEditor::View::paint(Graphics& g)
     g.setColour(RackLook::line);
     g.drawHorizontalLine(56, 0, designWidth);
     text(g, "PEDALRACK", { 24, 2, 230, 50 }, 32, Colours::white, Justification::centredLeft, Font::bold | Font::italic);
-    if (!two)
-        text(g, "Signal Chain", { 394, 8, 202, 40 }, 18);
     text(g, "Theme", { 616, 8, 74, 40 }, 16, Colours::white, Justification::centredRight);
     text(g, mono.isVisible() ? "Stereo" : "Mono input", { 849, 8, mono.isVisible() ? 105 : 246, 40 },
          16, Colours::white, Justification::centredRight);
@@ -1241,6 +1252,95 @@ void PluginEditor::View::paint(Graphics& g)
     drawPanel(g);
     text(g, "DSP   " + String(owner.processingLoad(), 1) + "%", { 914, 659, 180, 37 }, 17,
          look.accent(), Justification::centredRight);
+}
+
+namespace
+{
+void presetError(const String& message)
+{
+    AlertWindow::showMessageBoxAsync(MessageBoxIconType::WarningIcon, "PedalRack presets", message);
+}
+}
+
+void PluginEditor::View::applyPreset(const ValueTree& data, const Rack::Key& key, bool bottom)
+{
+    if (key.isEmpty())
+    {
+        auto current = Presets::capture(owner);
+        if (auto result = Presets::recall(owner, data); result.failed())
+            return presetError(result.getErrorMessage());
+        previousRack = current;
+        lower = false;
+        selected = inputKey;
+        first = otherFirst = 0;
+        dragging.clear();
+        drop = -1;
+    }
+    else if (!(bottom ? owner.rackB : owner.rack).applyPedalPreset(key, data))
+        return presetError("Choose a preset for the selected effect.");
+    changed();
+}
+
+void PluginEditor::View::choosePresetFile(bool save, const File& folder, const ValueTree& snapshot,
+                                         const Rack::Key& key, bool bottom)
+{
+    if (save && folder.createDirectory().failed())
+        return presetError("Could not create the preset folder.");
+    chooser = std::make_unique<FileChooser>(save ? "Save preset" : "Load preset", folder, "*.prpreset");
+    const int dialogFlags = save ? FileBrowserComponent::saveMode | FileBrowserComponent::warnAboutOverwriting
+                           : FileBrowserComponent::openMode;
+    chooser->launchAsync(dialogFlags | FileBrowserComponent::canSelectFiles,
+        [safe = SafePointer<View>(this), save, snapshot, key, bottom](const FileChooser& dialog)
+        {
+            const File file = dialog.getResult();
+            if (!safe || file == File())
+                return;
+            if (save)
+            {
+                const auto target = file.hasFileExtension("prpreset") ? file : file.getSiblingFile(file.getFileName() + ".prpreset");
+                if (target != file && target.exists())
+                    return presetError("That name is already in use. Select the existing file to replace it.");
+                if (auto result = Presets::write(target, snapshot); result.failed())
+                    presetError(result.getErrorMessage());
+            }
+            else
+                safe->applyPreset(Presets::read(file), key, bottom);
+        });
+}
+
+void PluginEditor::View::presetMenu(bool global)
+{
+    const Rack::Key key = global ? Rack::Key() : selected;
+    if (!global && key.isEmpty())
+        return;
+    const auto snapshot = global ? Presets::capture(owner) : rack().pedalPreset(key);
+    if (!snapshot.isValid())
+        return;
+    const auto folder = themeFile().getParentDirectory().getChildFile("Presets")
+                                   .getChildFile(global ? "Racks" : snapshot.getType().toString());
+    auto files = folder.findChildFiles(File::findFiles, false, "*.prpreset");
+    files.sort();
+    PopupMenu menu;
+    menu.addItem(1, "Save as...");
+    menu.addItem(2, "Load file...");
+    if (global && previousRack.isValid())
+        menu.addItem(3, "Restore previous rack");
+    if (!files.isEmpty())
+        menu.addSeparator();
+    int id = 4;
+    for (const auto& file : files)
+        menu.addItem(id++, file.getFileNameWithoutExtension());
+    menu.showMenuAsync(PopupMenu::Options().withTargetComponent(global ? &rackPresets : &effectPresets),
+        [safe = SafePointer<View>(this), key, bottom = lower, snapshot, folder, files](int choice)
+        {
+            if (!safe || choice == 0)
+                return;
+            if (choice <= 2)
+                return safe->choosePresetFile(choice == 1, folder, snapshot, key, bottom);
+            if (choice == 3)
+                return safe->applyPreset(safe->previousRack, key, bottom);
+            safe->applyPreset(Presets::read(files[choice - 4]), key, bottom);
+        });
 }
 
 void PluginEditor::View::showMenu(bool adding, bool front)

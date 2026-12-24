@@ -1,5 +1,6 @@
 #include "PluginProcessor.h"
 #include "PluginEditor.h"
+#include "Presets.h"
 #include "UI/TunerPanel.h"
 #include "DSP/OverdriveBlock.h"
 #include "DSP/DistortionBlock.h"
@@ -95,6 +96,7 @@ public:
         chorus();
         sweepPedals();
         tuning();
+        presets();
         analogDelay();
         editing();
         concurrentEdits();
@@ -301,6 +303,73 @@ private:
         expect(rows.size() == 4 && rows[0].phaser->speed == 1 && rows[1].phaser->speed == 9
                && rows[2].flanger->width == 6 && rows[3].flanger->width == 0
                && rows[3].flanger->manual == 3 && rows[3].flanger->speed == 7 && rows[3].flanger->regen == 8);
+    }
+
+    void presets()
+    {
+        beginTest("Pedal presets preserve identity, position and bypass");
+        PluginProcessor processor;
+        auto& rack = processor.rack;
+        using Type = Rack::Type;
+        const auto nam = rack.add(Type::nam);
+        const auto ir = rack.add(Type::ir);
+        expect(!rack.pedalPreset(nam).isValid() && !rack.pedalPreset(ir).isValid());
+        juce::TemporaryFile file(".prpreset");
+        for (auto type : { Type::compressor, Type::overdrive, Type::distortion, Type::fuzz,
+                           Type::eq, Type::chorus, Type::phaser, Type::flanger, Type::delay, Type::reverb })
+        {
+            const auto key = rack.add(type);
+            rack.bypass(key, true);
+            const auto initial = rack.pedalPreset(key);
+            expect(!initial.hasProperty("id") && !initial.hasProperty("bypass"));
+            auto custom = initial.createCopy();
+            for (int i = 0; i < custom.getNumProperties(); ++i)
+            {
+                const auto property = custom.getPropertyName(i);
+                custom.setProperty(property, property == juce::Identifier("timeMs") ? 215 : 1, nullptr);
+            }
+            expect(rack.applyPedalPreset(key, custom));
+            const auto savedPedal = rack.pedalPreset(key);
+            expect(!savedPedal.isEquivalentTo(initial));
+            expect(Presets::write(file.getFile(), savedPedal).wasOk());
+            expect(rack.applyPedalPreset(key, initial));
+            const auto loaded = Presets::read(file.getFile());
+            expect(!rack.applyPedalPreset(nam, loaded));
+            expect(!rack.applyPedalPreset(ir, loaded));
+            expect(rack.applyPedalPreset(key, loaded));
+            expect(rack.pedalPreset(key).isEquivalentTo(savedPedal));
+            const auto row = rack.items().back();
+            expect(row.key == key && row.bypass && row.type == type);
+        }
+
+        beginTest("Rack preset files restore both lanes and routing without changing A4");
+        const auto second = processor.rackB.add(Type::delay);
+        processor.rackB.items().front().delay->timeMs = 415;
+        processor.parameters.getParameter("monoInput")->setValueNotifyingHost(0);
+        const auto saved = Presets::capture(processor);
+        expect(Presets::write(file.getFile(), saved).wasOk());
+        expect(rack.remove(nam));
+        expect(processor.rackB.remove(second));
+        processor.parameters.getParameter("monoInput")->setValueNotifyingHost(1);
+        processor.parameters.getParameter("tunerReference")->setValueNotifyingHost(0.25f);
+        expect(Presets::recall(processor, Presets::read(file.getFile())).wasOk());
+        expect(processor.parameters.getParameter("monoInput")->getValue() == 0);
+        expect(processor.parameters.getParameter("tunerReference")->getValue() == 0.25f);
+        expect(rack.items().size() == 12 && rack.items().front().key == nam);
+        const auto b = processor.rackB.items();
+        expect(b.size() == 1 && b.front().key == second && b.front().delay->timeMs == 415);
+        auto invalid = saved.createCopy();
+        invalid.getChild(0).getChild(0).setProperty("path", file.getFile().withFileExtension("missing.nam").getFullPathName(), nullptr);
+        expect(Presets::recall(processor, invalid).failed());
+        expect(Presets::recall(processor, juce::ValueTree("RackPreset")).failed());
+        expect(Presets::capture(processor).isEquivalentTo(saved));
+        expect(!rack.applyPedalPreset(rack.items().back().key, juce::ValueTree("Fuzz")));
+        auto badNumber = saved.createCopy();
+        badNumber.getChild(1).getChild(0).setProperty("mix", "invalid", nullptr);
+        expect(Presets::recall(processor, badNumber).failed());
+        expect(Presets::capture(processor).isEquivalentTo(saved));
+        expect(file.getFile().replaceWithText("<PedalRackPreset version=\"2\"><Fuzz drive=\"1\"/></PedalRackPreset>"));
+        expect(!Presets::read(file.getFile()).isValid());
     }
 
     void tuning()

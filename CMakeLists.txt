@@ -43,6 +43,8 @@ target_sources(PedalRack PRIVATE
     Source/DSP/Tuner.cpp
     Source/UI/TunerPanel.h
     Source/UI/TunerPanel.cpp
+    Source/Presets.h
+    Source/Presets.cpp
     Source/PluginProcessor.h
     Source/PluginProcessor.cpp
     Source/PluginEditor.h

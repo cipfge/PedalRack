@@ -387,6 +387,102 @@ juce::ValueTree Rack::encode(const Slot& slot)
     return node;
 }
 
+namespace
+{
+void applySettings(Rack::Item& item, const juce::ValueTree& node)
+{
+    const auto bounded = [&](const char* property, float low, float high)
+    {
+        const float value = static_cast<float>(node[property]);
+        return std::isfinite(value) ? std::clamp(value, low, high) : 0.0f;
+    };
+    if (node.hasType("Phaser"))
+    {
+        if (node.hasProperty("speed")) item.phaser->speed = bounded("speed", 0, 10);
+    }
+    else if (node.hasType("Flanger"))
+    {
+        if (node.hasProperty("manual")) item.flanger->manual = bounded("manual", 0, 10);
+        if (node.hasProperty("width")) item.flanger->width = bounded("width", 0, 10);
+        if (node.hasProperty("speed")) item.flanger->speed = bounded("speed", 0, 10);
+        if (node.hasProperty("regen")) item.flanger->regen = bounded("regen", 0, 10);
+    }
+    else if (node.hasType("Chorus"))
+    {
+        if (node.hasProperty("rate")) item.chorus->rate = bounded("rate", 0, 10);
+        if (node.hasProperty("depth")) item.chorus->depth = bounded("depth", 0, 10);
+    }
+    else if (node.hasType("Reverb"))
+    {
+        if (node.hasProperty("mode")) item.reverb->mode = static_cast<int>(bounded("mode", 0, 7));
+        if (node.hasProperty("level")) item.reverb->level = bounded("level", 0, 10);
+        if (node.hasProperty("tone")) item.reverb->tone = bounded("tone", 0, 10);
+        if (node.hasProperty("time")) item.reverb->time = bounded("time", 0, 10);
+    }
+    else if (node.hasType("AnalogDelay"))
+    {
+        if (node.hasProperty("regen")) item.delay->regen = bounded("regen", 0, 10);
+        if (node.hasProperty("mix")) item.delay->mix = bounded("mix", 0, 10);
+        if (node.hasProperty("timeMs")) item.delay->timeMs = std::max(20.0f, bounded("timeMs", 20, 600));
+        item.delay->mod = static_cast<bool>(node["mod"]);
+    }
+    else if (node.hasType("GraphicEQ"))
+    {
+        for (size_t i = 0; i < EQControls::keys.size(); ++i)
+            item.eq->db[i] = bounded(EQControls::keys[i], -15, 15);
+    }
+    else if (node.hasType("Compressor"))
+    {
+        const auto key = node.hasProperty("sensitivity") ? "sensitivity" : "sustain";
+        if (node.hasProperty(key)) item.compressor->sensitivity = bounded(key, 0, 10);
+        item.compressor->levelDb = bounded("level", -60, 12);
+    }
+    else if (node.hasType("Fuzz") || node.hasType("Overdrive") || node.hasType("Distortion"))
+    {
+        if (node.hasProperty("drive")) item.pedal->drive = bounded("drive", 0, 100);
+        if (item.type == Rack::Type::fuzz)
+            item.pedal->buffered = static_cast<bool>(node["buffered"]);
+        if (item.type == Rack::Type::overdrive && node.hasProperty("tone"))
+            item.pedal->tone = bounded("tone", 0, 100);
+        item.pedal->levelDb = bounded("level", -60, 12);
+    }
+    else if (node.hasType("NAM"))
+        item.lite = static_cast<bool>(node["lite"]);
+    else if (item.ir)
+    {
+        item.ir->gainDb = bounded("gain", -60, 24);
+        const auto low = bounded("low", 0, 1000);
+        const auto high = bounded("high", 0, 20000);
+        item.ir->lowCut = low >= 20 ? low : 0;
+        item.ir->highCut = high >= 1000 ? high : 0;
+        item.ir->normalise(static_cast<bool>(node["normalize"]));
+    }
+}
+} // namespace
+
+juce::ValueTree Rack::pedalPreset(const Key& key)
+{
+    std::scoped_lock lock(mutex);
+    auto* slot = find(key);
+    if (!slot || !slot->item.isPedal())
+        return {};
+    auto node = encode(*slot);
+    node.removeProperty("id", nullptr);
+    node.removeProperty("bypass", nullptr);
+    return node;
+}
+
+bool Rack::applyPedalPreset(const Key& key, const juce::ValueTree& node)
+{
+    std::scoped_lock lock(mutex);
+    auto* slot = find(key);
+    if (!slot || !slot->item.isPedal() || !node.hasType(nodeName(slot->item.type)))
+        return false;
+    // Keep live filter histories and let the existing parameter smoothers ramp.
+    applySettings(slot->item, node);
+    return true;
+}
+
 Rack::Slot Rack::decode(const juce::ValueTree& node)
 {
     Slot slot;
@@ -396,17 +492,11 @@ Rack::Slot Rack::decode(const juce::ValueTree& node)
     const auto path = node["path"].toString();
     if (path.isNotEmpty())
         item.file = juce::File(path);
-    const auto bounded = [&](const char* property, float low, float high)
-    {
-        const float value = static_cast<float>(node[property]);
-        return std::isfinite(value) ? std::clamp(value, low, high) : 0.0f;
-    };
     if (node.hasType("Phaser"))
     {
         item.type = Type::phaser;
         auto block = std::make_unique<PhaserBlock>();
         item.phaser = block->controls;
-        if (node.hasProperty("speed")) item.phaser->speed = bounded("speed", 0, 10);
         slot.entry = { block->getInstanceId(), std::move(block) };
     }
     else if (node.hasType("Flanger"))
@@ -414,10 +504,6 @@ Rack::Slot Rack::decode(const juce::ValueTree& node)
         item.type = Type::flanger;
         auto block = std::make_unique<FlangerBlock>();
         item.flanger = block->controls;
-        if (node.hasProperty("manual")) item.flanger->manual = bounded("manual", 0, 10);
-        if (node.hasProperty("width")) item.flanger->width = bounded("width", 0, 10);
-        if (node.hasProperty("speed")) item.flanger->speed = bounded("speed", 0, 10);
-        if (node.hasProperty("regen")) item.flanger->regen = bounded("regen", 0, 10);
         slot.entry = { block->getInstanceId(), std::move(block) };
     }
     else if (node.hasType("Chorus"))
@@ -425,8 +511,6 @@ Rack::Slot Rack::decode(const juce::ValueTree& node)
         item.type = Type::chorus;
         auto block = std::make_unique<ChorusBlock>();
         item.chorus = block->controls;
-        if (node.hasProperty("rate")) item.chorus->rate = bounded("rate", 0, 10);
-        if (node.hasProperty("depth")) item.chorus->depth = bounded("depth", 0, 10);
         slot.entry = { block->getInstanceId(), std::move(block) };
     }
     else if (node.hasType("Reverb"))
@@ -434,10 +518,6 @@ Rack::Slot Rack::decode(const juce::ValueTree& node)
         item.type = Type::reverb;
         auto block = std::make_unique<ReverbBlock>();
         item.reverb = block->controls;
-        if (node.hasProperty("mode")) item.reverb->mode = static_cast<int>(bounded("mode", 0, 7));
-        if (node.hasProperty("level")) item.reverb->level = bounded("level", 0, 10);
-        if (node.hasProperty("tone")) item.reverb->tone = bounded("tone", 0, 10);
-        if (node.hasProperty("time")) item.reverb->time = bounded("time", 0, 10);
         slot.entry = { block->getInstanceId(), std::move(block) };
     }
     else if (node.hasType("AnalogDelay"))
@@ -445,10 +525,6 @@ Rack::Slot Rack::decode(const juce::ValueTree& node)
         item.type = Type::delay;
         auto block = std::make_unique<AnalogDelayBlock>();
         item.delay = block->controls;
-        if (node.hasProperty("regen")) item.delay->regen = bounded("regen", 0, 10);
-        if (node.hasProperty("mix")) item.delay->mix = bounded("mix", 0, 10);
-        if (node.hasProperty("timeMs")) item.delay->timeMs = std::max(20.0f, bounded("timeMs", 20, 600));
-        item.delay->mod = static_cast<bool>(node["mod"]);
         slot.entry = { block->getInstanceId(), std::move(block) };
     }
     else if (node.hasType("GraphicEQ"))
@@ -456,8 +532,6 @@ Rack::Slot Rack::decode(const juce::ValueTree& node)
         item.type = Type::eq;
         auto block = std::make_unique<GraphicEQBlock>();
         item.eq = block->controls;
-        for (size_t i = 0; i < EQControls::keys.size(); ++i)
-            item.eq->db[i] = bounded(EQControls::keys[i], -15, 15);
         slot.entry = { block->getInstanceId(), std::move(block) };
     }
     else if (node.hasType("Compressor"))
@@ -465,9 +539,6 @@ Rack::Slot Rack::decode(const juce::ValueTree& node)
         item.type = Type::compressor;
         auto block = std::make_unique<CompressorBlock>();
         item.compressor = block->controls;
-        const auto key = node.hasProperty("sensitivity") ? "sensitivity" : "sustain";
-        if (node.hasProperty(key)) item.compressor->sensitivity = bounded(key, 0, 10);
-        item.compressor->levelDb = bounded("level", -60, 12);
         slot.entry = { block->getInstanceId(), std::move(block) };
     }
     else if (node.hasType("Fuzz") || node.hasType("Overdrive") || node.hasType("Distortion"))
@@ -477,7 +548,6 @@ Rack::Slot Rack::decode(const juce::ValueTree& node)
         {
             item.type = Type::fuzz;
             block = std::make_unique<FuzzBlock>();
-            block->controls->buffered = static_cast<bool>(node["buffered"]);
         }
         else if (node.hasType("Distortion"))
         {
@@ -490,29 +560,20 @@ Rack::Slot Rack::decode(const juce::ValueTree& node)
             block = std::make_unique<OverdriveBlock>();
         }
         item.pedal = block->controls;
-        if (node.hasProperty("drive")) item.pedal->drive = bounded("drive", 0, 100);
-        if (item.type == Type::overdrive && node.hasProperty("tone"))
-            item.pedal->tone = bounded("tone", 0, 100);
-        item.pedal->levelDb = bounded("level", -60, 12);
         slot.entry = { block->getInstanceId(), std::move(block) };
     }
     else if (node.hasType("NAM"))
-        item.lite = static_cast<bool>(node["lite"]);
+        item.type = Type::nam;
     else
     {
         item.type = Type::ir;
         auto block = std::make_unique<IRBlock>();
         item.ir = block->controls;
-        item.ir->gainDb = bounded("gain", -60, 24);
-        const auto low = bounded("low", 0, 1000);
-        const auto high = bounded("high", 0, 20000);
-        item.ir->lowCut = low >= 20 ? low : 0;
-        item.ir->highCut = high >= 1000 ? high : 0;
-        item.ir->normalise(static_cast<bool>(node["normalize"]));
-        if (item.file != juce::File())
-            item.ir->load(item.file);
         slot.entry = { block->getInstanceId(), std::move(block) };
     }
+    applySettings(item, node);
+    if (item.ir && item.file != juce::File())
+        item.ir->load(item.file);
     return slot;
 }
 

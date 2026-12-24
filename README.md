@@ -20,6 +20,14 @@ Click **Tuner** to tune one string at a time. It listens to the left input befor
 
 Switch to **Stereo** to process the left and right inputs separately. Each lane has its own level, pan, mute and bypass controls. **Copy A to B** gives you the same starting point on both sides.
 
+## Presets
+
+Select a pedal and click **Effect presets** to save or load your own settings. Loading a preset changes only that pedal's controls. NAM Capture and Cabinet IR use their own file selectors.
+
+**Rack presets** saves both chains, including block order, bypass states, pedal settings, stereo routing and lane controls. NAM and IR files stay on disk, so keep them in their original locations. Input and output settings, calibration and tuner pitch stay as they are.
+
+Choose **Save as...** to write a `.prpreset` file. Presets in the suggested folder appear in the menu. Use **Load file...** for presets saved elsewhere. **Restore previous rack** switches back to the rack you had before the last load while the editor is open.
+
 ## Building on Windows
 
 The project uses C++20, JUCE and NeuralAmpModelerCore. Install Visual Studio 2026 with the Desktop development with C++ workload and a version of CMake that supports Visual Studio 2026. The project has been tested with CMake 4.3.1.

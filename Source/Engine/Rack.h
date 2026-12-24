@@ -52,6 +52,8 @@ public:
     bool bypass(const Key&, bool);
     bool load(const Key&, const juce::File&);
     bool selectLite(const Key&, bool);
+    juce::ValueTree pedalPreset(const Key&);
+    bool applyPedalPreset(const Key&, const juce::ValueTree&);
     juce::ValueTree save() const;
     static bool validState(const juce::ValueTree&);
     bool restore(const juce::ValueTree&);
