@@ -60,7 +60,7 @@ struct NamBlock::Render
 
     void updateGains(const NamCalibration& refs, const NamLevels& levels) noexcept
     {
-        const bool on = refs.enabled && refs.input && refs.enabled->load() > 0.5f;
+        const bool on = refs.enabled && refs.input && refs.enabled->load();
         const float dbu = refs.input ? refs.input->load() : 0.0f;
         const auto in = on ? levels.inputTrim(dbu) : 0.0f;
         const auto mode = refs.mode ? refs.mode->load() : NamOutput::raw;
@@ -92,6 +92,8 @@ double NamBlock::expectedRate() const noexcept { return model->rate; }
 std::unique_ptr<ProcessingBlock> NamBlock::duplicate() const
 {
     auto copy = calibration;
+    if (copy.enabled)
+        copy.enabled = std::make_shared<std::atomic<bool>>(copy.enabled->load());
     if (copy.mode)
         copy.mode = std::make_shared<NamOutputControl>(copy.mode->load());
     return std::unique_ptr<ProcessingBlock>(new NamBlock(model, name, lite, copy));

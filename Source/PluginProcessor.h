@@ -44,10 +44,8 @@ public:
     AudioEngine engine;
     Tuner tuner;
 
-    const NamCalibration calibration { parameters.getRawParameterValue("namCalibration"),
-                                       parameters.getRawParameterValue("interfaceInput") };
-    Rack rack { engine, calibration };
-    Rack rackB { engine, calibration, true };
+    Rack rack { engine, parameters.getRawParameterValue("interfaceInput") };
+    Rack rackB { engine, parameters.getRawParameterValue("interfaceInput"), true };
 
 private:
     void timerCallback() override;

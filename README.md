@@ -10,7 +10,7 @@ You can combine Neural Amp Modeler (NAM) captures, cabinet impulse responses and
 
 If your guitar is plugged into the left input of your audio interface, leave PedalRack in **Mono (L)**. This is the default and sends your guitar to both outputs.
 
-1. Click **+** and choose **NAM Capture** to load a `.nam` file.
+1. Click **+** and choose **NAM Amp Capture** or **NAM Pedal Capture** to load a `.nam` file. Both use the same processing. The artwork helps you tell them apart in the chain.
 2. If the capture doesn't already include a cabinet, add **Cabinet IR** after it and load a `.wav` impulse response.
 3. Use **+** at either end of the chain to add pedals. Try overdrive before the amp and reverb after the cabinet.
 
@@ -22,7 +22,7 @@ Switch to **Stereo** to process the left and right inputs separately. Each lane 
 
 ## NAM levels
 
-**Input calibration** adjusts the signal entering each NAM block that has input level metadata. Set the interface reference to the input level in dBu that reaches 0 dBFS at your current gain setting.
+**Input calibration** is off by default. Enable it separately on each NAM block that has input level metadata. The interface reference is shared across all captures. Set the interface reference to the input level in dBu that reaches 0 dBFS at your current gain setting.
 
 Choose an **Output mode** for each capture independently of input calibration.
 
@@ -34,9 +34,9 @@ Trims are limited to ±24 dB. Modes requiring missing metadata are disabled. If 
 
 ## Presets
 
-Select a pedal and click **Effect presets** to save or load your own settings. Loading a preset changes only that pedal's controls. NAM Capture and Cabinet IR use their own file selectors.
+Select a pedal and click **Effect presets** to save or load your own settings. Loading a preset changes only that pedal's controls. NAM captures and Cabinet IR use their own file selectors.
 
-**Rack presets** save both chains, input gain, noise gate settings, master output gain, stereo routing, lane controls, the NAM input calibration switch and each capture's output mode. NAM and IR files stay on disk, so keep them in their original locations. The interface dBu reference and tuner pitch stay as they are. Older presets leave the input gain, gate and master output unchanged if those settings are absent.
+**Rack presets** save both chains, input gain, noise gate settings, master output gain, stereo routing, lane controls, each capture's input calibration switch and output mode. NAM and IR files stay on disk, so keep them in their original locations. The interface dBu reference and tuner pitch stay as they are. Older presets leave the input gain, gate and master output unchanged if those settings are absent.
 
 Choose **Save as...** to write a `.prpreset` file. Presets in the suggested folder appear in the menu. Use **Load file...** for presets saved elsewhere. **Restore previous rack** switches back to the rack you had before the last load while the editor is open.
 

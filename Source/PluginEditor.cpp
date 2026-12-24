@@ -42,6 +42,7 @@ String pedalName(Rack::Type type)
 
 RackLook::PedalArt pedalArt(Rack::Type type)
 {
+    if (type == Rack::Type::nam) return { "NAM", Colour(0xff7546bc), 3 };
     if (type == Rack::Type::reverb) return { "VERB", Colour(0xff454d64), 3 };
     if (type == Rack::Type::fuzz) return { "FUZZ", Colour(0xff188e97), 2 };
     if (type == Rack::Type::chorus) return { "CHORUS", Colour(0xff387db3), 2 };
@@ -52,6 +53,19 @@ RackLook::PedalArt pedalArt(Rack::Type type)
     if (type == Rack::Type::compressor) return { "COMP", Colour(0xffcf3039), 2 };
     if (type == Rack::Type::distortion) return { "DIST", Colour(0xffe4ae24), 2 };
     return { "OD", Colour(0xff199865) };
+}
+
+String blockLabel(const Rack::Item& item, bool compact)
+{
+    if (item.type == Rack::Type::nam)
+    {
+        if (item.namStyle == Rack::NamStyle::pedal)
+            return compact ? "Pedal" : "NAM Pedal";
+        return compact ? "Amp" : "NAM Amp";
+    }
+    if (item.ir)
+        return "IR";
+    return compact ? String(pedalArt(item.type).label) : pedalName(item.type);
 }
 
 void knob(Slider& s)
@@ -91,7 +105,7 @@ private:
     void applyTheme(Theme);
     void changed();
     void select(const Rack::Key&);
-    void add(Rack::Type, bool front = false);
+    void add(Rack::Type, bool front = false, Rack::NamStyle = Rack::NamStyle::amp);
     void showMenu(bool adding, bool front = false);
     Rectangle<int> addBox(bool front) const
     {
@@ -193,7 +207,7 @@ private:
     using State = AudioProcessorValueTreeState;
     std::array<std::unique_ptr<State::SliderAttachment>, 6> attachments;
     State::SliderAttachment inputReferenceAttachment;
-    State::ButtonAttachment gateAttachment, monoAttachment, calibrationAttachment;
+    State::ButtonAttachment gateAttachment, monoAttachment;
 };
 
 PluginEditor::PluginEditor(PluginProcessor& p, Theme style)
@@ -219,8 +233,7 @@ PluginEditor::View::View(PluginProcessor& p, Theme style)
       cabinet(ImageCache::getFromMemory(RackArt::IR_png, RackArt::IR_pngSize)),
       inputReferenceAttachment(owner.parameters, "interfaceInput", interfaceInput),
       gateAttachment(owner.parameters, "gateEnabled", gate),
-      monoAttachment(owner.parameters, "monoInput", mono),
-      calibrationAttachment(owner.parameters, "namCalibration", calibrate)
+      monoAttachment(owner.parameters, "monoInput", mono)
 {
     setSize(designWidth, designHeight);
     setOpaque(true);
@@ -508,6 +521,18 @@ PluginEditor::View::View(PluginProcessor& p, Theme style)
         };
     }
     addChildComponent(calibrate);
+    calibrate.onClick = [this]
+    {
+        const int i = index();
+        if (i < 0)
+            return;
+        const auto& item = rows[static_cast<size_t>(i)];
+        if (item.inputCalibration && item.levels.input)
+        {
+            item.inputCalibration->store(calibrate.getToggleState());
+            changed();
+        }
+    };
     calibrate.setBounds(calibrationX + 32, 406, 230, 36);
     addChildComponent(interfaceInput);
     interfaceInput.setName("Interface input at 0 dBFS");
@@ -624,9 +649,9 @@ void PluginEditor::View::select(const Rack::Key& key)
     refresh();
 }
 
-void PluginEditor::View::add(Rack::Type type, bool front)
+void PluginEditor::View::add(Rack::Type type, bool front, Rack::NamStyle style)
 {
-    if (const auto key = rack().add(type, front); key.isNotEmpty())
+    if (const auto key = rack().add(type, front, style); key.isNotEmpty())
     {
         select(key);
         changed();
@@ -761,6 +786,7 @@ void PluginEditor::View::refresh()
     calibrate.setVisible(nam);
     const bool hasCalibration = nam && row->levels.input.has_value();
     calibrate.setEnabled(hasCalibration);
+    calibrate.setToggleState(hasCalibration && row->inputCalibration->load(), dontSendNotification);
     calibrate.setAlpha(hasCalibration ? 1.0f : 0.4f);
     interfaceInput.setVisible(nam);
     outputMode.setVisible(nam);
@@ -988,7 +1014,7 @@ void PluginEditor::View::drawDual(Graphics& g)
             const bool compact = box.getWidth() < 100;
             const auto icon = compact ? box.reduced(5, 0).withY(y + 26).withHeight(41)
                                       : box.withSizeKeepingCentre(83, 54).translated(-7, -18);
-            const bool stomp = item.isPedal();
+            const bool stomp = item.isPedal() || item.namStyle == Rack::NamStyle::pedal;
             const auto colour = item.bypass ? RackLook::line : ink;
             if (stomp)
                 look.drawPedal(g, icon, pedalArt(item.type), colour, item.bypass);
@@ -1002,8 +1028,7 @@ void PluginEditor::View::drawDual(Graphics& g)
                 g.setOpacity(1);
             }
             look.power(g, { static_cast<float>(box.getRight() - 14), static_cast<float>(y + 14) }, !item.bypass);
-            const String name = !stomp ? String(item.ir ? "IR" : "NAM")
-                                      : compact ? String(pedalArt(item.type).label) : pedalName(item.type);
+            const auto name = blockLabel(item, compact);
             text(g, name, box.withY(y + (compact ? 66 : 60)).withHeight(compact ? 18 : 23), box.getWidth() < 55 ? 10.5f : compact ? 12.0f : 16.0f, item.bypass ? RackLook::muted : Colours::white);
             const auto detail = item.bypass ? String(compact ? "Off" : "Bypassed") : item.loading ? String(compact ? "..." : "Loading...")
                                                                                 : item.file.getFileNameWithoutExtension();
@@ -1061,11 +1086,10 @@ void PluginEditor::View::drawChain(Graphics& g)
         const auto& item = rows[static_cast<size_t>(i)];
         const bool cab = item.ir != nullptr;
         const bool active = item.key == selected;
-        const bool isPedal = item.isPedal();
+        const bool isPedal = item.isPedal() || item.namStyle == Rack::NamStyle::pedal;
         const bool compact = box.getWidth() < 125;
         const float labelSize = box.getWidth() < 75 ? 14.0f : 16.0f;
-        const String label = !isPedal ? String(cab ? "IR" : "NAM")
-                                       : compact ? String(pedalArt(item.type).label) : pedalName(item.type);
+        const auto label = blockLabel(item, compact);
         if (look.minimal)
         {
             const auto colour = active ? look.accent() : RackLook::muted;
@@ -1226,7 +1250,9 @@ void PluginEditor::View::drawPanel(Graphics& g)
                 text(g, names[i], pedalSliders[i].getBounds().withY(405).withHeight(36), 20);
         return;
     }
-    text(g, ir ? "CABINET IR" : "NAM CAPTURE", { 102, 335, 388, 52 }, 24, Colours::white, Justification::centredLeft);
+    const auto& capture = rows[static_cast<size_t>(index())];
+    const bool pedalCapture = capture.namStyle == Rack::NamStyle::pedal;
+    text(g, ir ? "CABINET IR" : pedalCapture ? "NAM PEDAL CAPTURE" : "NAM AMP CAPTURE", { 102, 335, 388, 52 }, 24, Colours::white, Justification::centredLeft);
     g.setColour(RackLook::line);
     g.drawVerticalLine(89, 346, 376);
     g.drawVerticalLine(ir ? 249 : 260, 415, 627);
@@ -1245,7 +1271,9 @@ void PluginEditor::View::drawPanel(Graphics& g)
     }
     else
     {
-        if (look.minimal)
+        if (pedalCapture)
+            look.drawPedal(g, { 34, 412, 202, 215 }, pedalArt(capture.type), look.accent(), capture.bypass);
+        else if (look.minimal)
             RackLook::drawModule(g, { 34, 458, 202, 124 }, false, RackLook::muted);
         else
             g.drawImageWithin(amp, 16, 412, 239, 215, RectanglePlacement::centred);
@@ -1258,11 +1286,10 @@ void PluginEditor::View::drawPanel(Graphics& g)
 
         Graphics::ScopedSaveState save(g);
         g.setOrigin(calibrationX, 0);
-        const auto& item = rows[static_cast<size_t>(index())];
-        const auto& refs = item.levels;
+        const auto& refs = capture.levels;
         const auto dbu = static_cast<float>(interfaceInput.getValue());
         const bool on = calibrate.getToggleState() && refs.input.has_value();
-        text(g, refs.input ? "All NAM blocks" : "No input metadata",
+        text(g, refs.input ? "This capture" : "No input metadata",
              { 268, 406, 220, 36 }, 15, RackLook::muted, Justification::centredRight);
         text(g, "Interface input level at 0 dBFS", { 32, 450, 310, 34 }, 16,
              Colours::white, Justification::centredLeft);
@@ -1273,7 +1300,7 @@ void PluginEditor::View::drawPanel(Graphics& g)
         g.setColour(RackLook::line);
         g.drawHorizontalLine(529, 32, 490);
         text(g, "Output mode", { 32, 542, 225, 34 }, 17, Colours::white, Justification::centredLeft);
-        const auto mode = item.outputMode->load();
+        const auto mode = capture.outputMode->load();
         const bool normalized = mode == NamOutput::normalized;
         const auto value = normalized ? refs.loudness : refs.output;
         const auto label = normalized ? "Loudness  " : "Capture output  ";
@@ -1428,7 +1455,8 @@ void PluginEditor::View::showMenu(bool adding, bool front)
         menu.addItem(9, "Distortion");
         menu.addItem(14, "Fuzz");
         menu.addSeparator();
-        menu.addItem(1, "NAM Capture");
+        menu.addItem(18, "NAM Pedal Capture");
+        menu.addItem(1, "NAM Amp Capture");
         menu.addItem(2, "Cabinet IR");
         menu.addSeparator();
         menu.addItem(11, "Graphic EQ");
@@ -1456,6 +1484,7 @@ void PluginEditor::View::showMenu(bool adding, bool front)
             switch (id)
             {
                 case 1: safe->add(Rack::Type::nam, front); break;
+                case 18: safe->add(Rack::Type::nam, front, Rack::NamStyle::pedal); break;
                 case 2: safe->add(Rack::Type::ir, front); break;
                 case 13: safe->add(Rack::Type::reverb, front); break;
                 case 14: safe->add(Rack::Type::fuzz, front); break;
@@ -1558,7 +1587,7 @@ void PluginEditor::View::drawDrop(Graphics& g)
         g.fillEllipse(static_cast<float>(x - 5), static_cast<float>(y - 5), 10, 10);
 
     const auto& item = rows[static_cast<size_t>(source)];
-    const String name = item.isPedal() ? pedalName(item.type) : String(item.ir ? "IR" : "NAM");
+    const auto name = blockLabel(item, false);
     const int left = x < (two ? 455 : 560) ? x + 12 : x - 162;
     const Rectangle<int> badge(left, std::clamp(dragPosition.y - 42, box.getY(), box.getBottom() - 30), 150, 30);
     g.setColour(Colour(0xff121619));

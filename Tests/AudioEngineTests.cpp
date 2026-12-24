@@ -1450,9 +1450,10 @@ private:
     void calibration()
     {
         beginTest("NAM capture references, correction direction, bypass and resampling");
-        std::atomic<float> enabled { 1 }, input { 14.3f };
+        auto enabled = std::make_shared<std::atomic<bool>>(true);
+        std::atomic<float> input { 14.3f };
         auto mode = std::make_shared<NamOutputControl>(NamOutput::calibrated);
-        NamBlock calibrated("lstm.nam", false, { &enabled, &input, mode });
+        NamBlock calibrated("lstm.nam", false, { enabled, &input, mode });
         NamBlock raw("lstm.nam");
         const auto refs = calibrated.levels();
         expectWithinAbsoluteError(refs.input.value_or(0), 18.3f, 0.001f);
@@ -1509,7 +1510,7 @@ private:
         }
 
         beginTest("NAM output modes change independently of input calibration");
-        enabled = 0;
+        enabled->store(false);
         calibrated.prepare({ 48000, 128, 2 });
         raw.prepare({ 48000, 128, 2 });
         for (auto selection : { NamOutput::calibrated, NamOutput::normalized, NamOutput::raw })
@@ -1531,32 +1532,69 @@ private:
         beginTest("NAM output modes are independent per block and survive rack recall");
         PluginProcessor processor;
         auto& rack = processor.rack;
-        const auto key = rack.add(Rack::Type::nam);
+        const auto key = rack.add(Rack::Type::nam, false, Rack::NamStyle::pedal);
+        processor.rackB.add(Rack::Type::nam);
+        expect(processor.rackB.items().front().namStyle == Rack::NamStyle::amp);
         auto control = rack.items().front().outputMode;
         expect(control->load() == NamOutput::raw);
         control->store(NamOutput::normalized);
+        auto inputCalibration = rack.items().front().inputCalibration;
+        expect(!inputCalibration->load());
+        inputCalibration->store(true);
         rack.duplicate(key);
+        expect(rack.items().back().inputCalibration->load());
+        expect(rack.items().back().namStyle == Rack::NamStyle::pedal);
+        rack.items().back().inputCalibration->store(false);
+        expect(inputCalibration->load());
         expect(rack.items().back().outputMode->load() == NamOutput::normalized);
         control->store(NamOutput::calibrated);
-        auto* inputCalibration = processor.parameters.getParameter("namCalibration");
-        inputCalibration->setValueNotifyingHost(1);
+        expect(!Presets::capture(processor).hasProperty("namCalibration"));
         juce::TemporaryFile presetFile(".prpreset");
         expect(Presets::write(presetFile.getFile(), Presets::capture(processor)).wasOk());
         const auto preset = Presets::read(presetFile.getFile());
         control->store(NamOutput::raw);
-        inputCalibration->setValueNotifyingHost(0);
+        inputCalibration->store(false);
         auto* reference = processor.parameters.getParameter("interfaceInput");
         reference->setValueNotifyingHost(reference->convertTo0to1(16));
         expect(Presets::recall(processor, preset).wasOk());
-        expect(inputCalibration->getValue() == 1);
+        expect(rack.items().front().inputCalibration->load());
+        expect(rack.items().front().namStyle == Rack::NamStyle::pedal);
+        expect(processor.rackB.items().front().namStyle == Rack::NamStyle::amp);
+        expect(!rack.items().back().inputCalibration->load());
+        juce::MemoryBlock session;
+        processor.getStateInformation(session);
+        PluginProcessor restored;
+        restored.setStateInformation(session.getData(), static_cast<int>(session.getSize()));
+        expect(restored.rack.items().front().inputCalibration->load());
+        expect(!restored.rack.items().back().inputCalibration->load());
+        expect(restored.rack.items().back().namStyle == Rack::NamStyle::pedal);
+        expect(restored.rackB.items().front().namStyle == Rack::NamStyle::amp);
         expectWithinAbsoluteError(processor.parameters.getRawParameterValue("interfaceInput")->load(), 16.f, 0.001f);
         expect(rack.items().front().outputMode->load() == NamOutput::calibrated);
         expect(rack.items().back().outputMode->load() == NamOutput::normalized);
+        beginTest("Old host sessions migrate input calibration without overriding output modes");
+        auto oldState = processor.parameters.copyState();
+        oldState.setProperty("version", 3, nullptr);
+        oldState.appendChild(juce::ValueTree("PARAM", { { "id", "namCalibration" }, { "value", 1.f } }), nullptr);
+        auto chain = rack.save();
+        for (auto node : chain)
+            node.removeProperty("inputCalibration", nullptr);
+        oldState.appendChild(chain, nullptr);
+        oldState.getOrCreateChildWithName("LaneB", nullptr).appendChild(processor.rackB.save(), nullptr);
+        juce::AudioProcessor::copyXmlToBinary(*oldState.createXml(), session);
+        restored.setStateInformation(session.getData(), static_cast<int>(session.getSize()));
+        expect(restored.rack.items().back().inputCalibration->load());
+        expect(restored.rack.items().back().outputMode->load() == NamOutput::normalized);
+
         auto legacy = preset.createCopy();
-        legacy.removeProperty("namCalibration", nullptr);
+        legacy.setProperty("namCalibration", 1, nullptr);
         for (auto node : legacy.getChild(0))
+        {
+            node.removeProperty("inputCalibration", nullptr);
             node.removeProperty("outputMode", nullptr);
+        }
         expect(Presets::recall(processor, legacy).wasOk());
+        expect(rack.items().front().inputCalibration->load() && rack.items().back().inputCalibration->load());
         expect(rack.items().back().outputMode->load() == NamOutput::calibrated);
         auto invalid = preset.createCopy();
         invalid.getChild(0).getChild(0).setProperty("outputMode", 9, nullptr);
@@ -1633,7 +1671,7 @@ private:
     {
         beginTest("Host state round trip");
         PluginProcessor source, restored;
-        expect(source.getParameters().size() == 19);
+        expect(source.getParameters().size() == 18);
         expect(source.parameters.getRawParameterValue("tunerReference")->load() == 440.0f);
         source.prepareToPlay(48000, 64);
         Buffer audio(2, 128);
@@ -1683,13 +1721,12 @@ private:
         auto legacy = source.parameters.copyState();
         legacy.removeChild(legacy.getChildWithProperty("id", "monoInput"), nullptr);
         legacy.removeChild(legacy.getChildWithProperty("id", "tunerReference"), nullptr);
-        legacy.removeChild(legacy.getChildWithProperty("id", "namCalibration"), nullptr);
         legacy.setProperty("version", 1, nullptr);
         restored.rack.add(Rack::Type::nam);
         juce::AudioProcessor::copyXmlToBinary(*legacy.createXml(), data);
         restored.setStateInformation(data.getData(), static_cast<int>(data.getSize()));
         expect(restored.rack.items().empty());
-        expect(restored.parameters.getParameter("namCalibration")->getValue() == 0.0f);
+        expect(restored.parameters.getParameter("namCalibration") == nullptr);
         expect(restored.parameters.getParameter("monoInput")->getValue() == 0.0f);
         expect(restored.parameters.getRawParameterValue("tunerReference")->load() == 440.0f);
         expectWithinAbsoluteError(restored.parameters.getParameter("inputGain")->getValue(),
@@ -1725,7 +1762,7 @@ int main(int argc, char** argv)
         if (output.createDirectory().failed())
             return 1;
         processor.parameters.getParameter("monoInput")->setValueNotifyingHost(1);
-        for (const auto* panel : { "empty-dual", "input", "tuner", "nam", "ir", "od", "dist", "comp", "eq", "reverb", "fuzz", "chorus", "phaser", "flanger", "delay", "dual" })
+        for (const auto* panel : { "empty-dual", "input", "tuner", "nam", "nam-pedal", "ir", "od", "dist", "comp", "eq", "reverb", "fuzz", "chorus", "phaser", "flanger", "delay", "dual" })
         {
             if (std::string_view(panel) == "empty-dual")
                 processor.parameters.getParameter("monoInput")->setValueNotifyingHost(0);
@@ -1733,6 +1770,8 @@ int main(int argc, char** argv)
                 processor.parameters.getParameter("monoInput")->setValueNotifyingHost(1);
             if (std::string_view(panel) == "nam")
                 processor.rack.add(Rack::Type::nam);
+            if (std::string_view(panel) == "nam-pedal")
+                processor.rack.add(Rack::Type::nam, false, Rack::NamStyle::pedal);
             if (std::string_view(panel) == "ir")
                 processor.rack.add(Rack::Type::ir);
             if (std::string_view(panel) == "od")

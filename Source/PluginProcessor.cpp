@@ -21,8 +21,6 @@ static juce::AudioProcessorValueTreeState::ParameterLayout makeLayout()
     add("outputGain", "Output Gain", -60, 12, 0, "dB");
     layout.add(std::make_unique<juce::AudioParameterBool>(
         juce::ParameterID { "monoInput", 1 }, "Mono Input (Left)", true));
-    layout.add(std::make_unique<juce::AudioParameterBool>(
-        juce::ParameterID { "namCalibration", 1 }, "NAM Input Calibration", false));
     add("interfaceInput", "Interface Input at 0 dBFS", -30, 36, 12, "dBu");
     const auto flag = [&](const char* id, const char* name)
     {
@@ -156,11 +154,14 @@ void PluginProcessor::setStateInformation(const void* data, int size)
     if (!Rack::validState(a) || !Rack::validState(b))
         return;
     // Older sessions used the input calibration switch for both trims.
-    const bool calibrated = static_cast<float>(state.getChildWithProperty("id", "namCalibration")["value"]) > 0.5f;
-    for (auto lane : { a, b })
-        for (auto node : lane)
-            if (node.hasType("NAM") && !node.hasProperty("outputMode"))
-                node.setProperty("outputMode", calibrated ? 1 : 0, nullptr);
+    const auto legacy = state.getChildWithProperty("id", "namCalibration");
+    if (legacy.isValid())
+    {
+        const bool enabled = static_cast<float>(legacy["value"]) > 0.5f;
+        Rack::migrateNamCalibration(a, enabled);
+        Rack::migrateNamCalibration(b, enabled);
+        state.removeChild(legacy, nullptr);
+    }
     rackB.restore(b);
     rack.restore(a);
     if (lower.isValid())
@@ -170,7 +171,7 @@ void PluginProcessor::setStateInformation(const void* data, int size)
     // Sessions predating the input switch always used stereo.
     if (!mono.isValid())
         state.appendChild(juce::ValueTree("PARAM", { { "id", "monoInput" }, { "value", 0.0f } }), nullptr);
-    for (const auto* id : { "namCalibration", "interfaceInput", "gainA", "panA", "muteA", "bypassA",
+    for (const auto* id : { "interfaceInput", "gainA", "panA", "muteA", "bypassA",
                             "gainB", "panB", "muteB", "bypassB", "tunerReference" })
         if (!state.getChildWithProperty("id", id).isValid())
             if (auto* param = parameters.getParameter(id))

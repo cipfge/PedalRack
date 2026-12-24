@@ -19,8 +19,7 @@ constexpr RackParameter rackParameters[] {
     { "monoInput" }, { "gainA" }, { "panA" }, { "muteA" }, { "bypassA" },
     { "gainB" }, { "panB" }, { "muteB" }, { "bypassB" },
     { "inputGain", true }, { "gateEnabled", true }, { "gateThreshold", true },
-    { "gateAttack", true }, { "gateRelease", true }, { "gateHysteresis", true }, { "outputGain", true },
-    { "namCalibration", true }
+    { "gateAttack", true }, { "gateRelease", true }, { "gateHysteresis", true }, { "outputGain", true }
 };
 
 bool validNumbers(const ValueTree& data)
@@ -80,11 +79,20 @@ Result PreparedRack::prepare(PluginProcessor& processor, const ValueTree& preset
         if (!preset.hasProperty(id) || !std::isfinite(value) || value < range.start || value > range.end)
             return invalid;
     }
-    if (auto result = processor.rack.stage(preset.getChild(0), a); result.failed())
+    auto snapshot = preset.createCopy();
+    if (snapshot.hasProperty("namCalibration"))
+    {
+        const auto enabled = static_cast<float>(snapshot["namCalibration"]);
+        if (enabled != 0 && enabled != 1)
+            return invalid;
+        for (auto chain : snapshot)
+            Rack::migrateNamCalibration(chain, enabled == 1);
+    }
+    if (auto result = processor.rack.stage(snapshot.getChild(0), a); result.failed())
         return result;
-    if (auto result = processor.rackB.stage(preset.getChild(1), b); result.failed())
+    if (auto result = processor.rackB.stage(snapshot.getChild(1), b); result.failed())
         return result;
-    settings = preset.createCopy();
+    settings = snapshot;
     return Result::ok();
 }
 

@@ -26,10 +26,10 @@ struct NamLevels
     }
 };
 
-// Non-owning references to processor parameters, which outlive the audio engine.
+// Each block owns its controls. Only the interface reference is shared across the rack.
 struct NamCalibration
 {
-    const std::atomic<float>* enabled = nullptr;
+    std::shared_ptr<std::atomic<bool>> enabled {};
     const std::atomic<float>* input = nullptr;
     std::shared_ptr<NamOutputControl> mode {};
 };

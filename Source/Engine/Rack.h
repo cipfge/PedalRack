@@ -19,6 +19,7 @@
 class Rack
 {
 public:
+    enum class NamStyle { amp, pedal };
     enum class Type { nam, ir, overdrive, distortion, compressor, eq, reverb, fuzz, chorus, phaser, flanger, delay };
     static constexpr bool isPedalType(Type type) { return type != Type::nam && type != Type::ir; }
     using Key = juce::String;
@@ -26,10 +27,12 @@ public:
     {
         Key key;
         Type type = Type::nam;
+        NamStyle namStyle = NamStyle::amp;
         juce::File file;
         bool bypass = false, lite = false, a2 = false, loading = false;
         juce::String status;
         NamLevels levels;
+        std::shared_ptr<std::atomic<bool>> inputCalibration;
         std::shared_ptr<NamOutputControl> outputMode;
         std::shared_ptr<IRControls> ir;
         std::shared_ptr<DriveControls> pedal;
@@ -43,11 +46,11 @@ public:
         bool isPedal() const { return isPedalType(type); }
     };
 
-    explicit Rack(AudioEngine&, NamCalibration = {}, bool secondLane = false);
+    explicit Rack(AudioEngine&, const std::atomic<float>* interfaceInput = nullptr, bool secondLane = false);
     void prepare(ProcessingBlock::Spec);
     void stop();
     std::vector<Item> items() const;
-    Key add(Type, bool front = false);
+    Key add(Type, bool front = false, NamStyle = NamStyle::amp);
     Key duplicate(const Key&);
     bool remove(const Key&);
     bool move(const Key&, int direction);
@@ -58,6 +61,7 @@ public:
     juce::ValueTree pedalPreset(const Key&);
     bool applyPedalPreset(const Key&, const juce::ValueTree&);
     juce::ValueTree save() const;
+    static void migrateNamCalibration(juce::ValueTree, bool enabled);
     static bool validState(const juce::ValueTree&);
     bool restore(const juce::ValueTree&);
 
@@ -98,7 +102,7 @@ private:
 
     AudioEngine& engine;
     const bool second;
-    const NamCalibration calibration;
+    const std::atomic<float>* interfaceInput;
     mutable std::mutex mutex;
     std::vector<Slot> slots;
     ProcessingBlock::Spec spec {};
