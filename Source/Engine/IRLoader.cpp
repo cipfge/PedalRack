@@ -81,6 +81,19 @@ std::unique_ptr<IRLoader::Convolution> IRLoader::build(const Source& source, boo
     return dsp;
 }
 
+// Only for an unpublished block on the preset loader, before its worker starts.
+void IRLoader::prime()
+{
+    jassert(!worker.joinable());
+    const auto request = controls->snapshot();
+    cached = decode(request.file);
+    normalised = request.normalise;
+    completed = request.generation;
+    seconds.store((cached->samples.getNumSamples() - 1) / cached->rate);
+    controls->state.metadata = cached->metadata;
+    controls->state.loading = controls->state.readFile = false;
+}
+
 void IRLoader::prepare(const ProcessingBlock::Spec& next)
 {
     std::scoped_lock lock(lifecycle);

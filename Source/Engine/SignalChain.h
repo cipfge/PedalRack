@@ -17,7 +17,7 @@ public:
         Id id = 0;
         std::unique_ptr<ProcessingBlock> incoming;
     };
-    bool publishRack(const std::vector<std::reference_wrapper<Entry>>&);
+    bool publishRack(const std::vector<std::reference_wrapper<Entry>>&, uint64_t revision = 0);
     Result add(std::unique_ptr<ProcessingBlock>&&, Id& added);
     Result replace(Id, std::unique_ptr<ProcessingBlock>, Id& added);
     Result duplicate(Id source, Id& added);
@@ -36,6 +36,7 @@ public:
 
     // Single audio consumer.
     void beginBuffer(bool inactive = false) noexcept;
+    uint64_t activeRevision() const noexcept { return orders[active].revision; }
     void process(ProcessingBlock::Audio) noexcept;
     void reset() noexcept;
 
@@ -43,6 +44,7 @@ private:
     struct Order
     {
         std::array<size_t, capacity> slots {};
+        uint64_t revision = 0;
         size_t count = 0;
         // Outgoing slot plus one, only for this publication's NAM replacements.
         std::array<size_t, capacity> outgoing {};

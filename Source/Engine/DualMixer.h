@@ -14,6 +14,7 @@ public:
     void connect(size_t lane, Controls controls) { lanes[lane].controls = controls; }
     void prepare(ProcessingBlock::Spec);
     void reset() noexcept;
+    void syncRouting() noexcept;
     void process(ProcessingBlock::Audio, SignalChain&, SignalChain&, std::array<bool, 2> hold) noexcept;
 
 private:

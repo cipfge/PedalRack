@@ -30,6 +30,18 @@ void DualMixer::reset() noexcept
     position = filled = 0;
 }
 
+void DualMixer::syncRouting() noexcept
+{
+    reset();
+    for (auto& lane : lanes)
+    {
+        lane.targets();
+        for (auto* value : { &lane.left, &lane.right, &lane.wet })
+            value->setCurrentAndTargetValue(value->getTargetValue());
+        lane.ready.setCurrentAndTargetValue(1);
+    }
+}
+
 void DualMixer::process(ProcessingBlock::Audio audio, SignalChain& a, SignalChain& b,
                         std::array<bool, 2> hold) noexcept
 {

@@ -84,6 +84,7 @@ public:
         transparency();
         dynamics();
         dualRouting();
+        routeChanges();
         emptyMonoRack();
         rackScrolling();
         stereoScrolling();
@@ -471,6 +472,8 @@ private:
             processor.processBlock(audio, midi);
         }
         expect(audio.getMagnitude(0, 128) == 0);
+        expect(processor.engine.inputPeak(0) > 0);
+        expect(processor.engine.outputPeak(0) == 0 && processor.engine.outputPeak(1) == 0);
         expectWithinAbsoluteError(processor.tuner.measure(48000), 110.0, 0.1);
         processor.tuner.enable(false);
         for (int i = 0; i < 5; ++i)
@@ -850,6 +853,61 @@ private:
                 expect(processor.rack.items().empty());
             }
         }
+    }
+
+    void routeChanges()
+    {
+        beginTest("Lane B does not replay frozen echoes after switching to mono and back");
+        for (auto type : { Rack::Type::delay, Rack::Type::reverb })
+        {
+            PluginProcessor processor;
+            auto* mode = processor.parameters.getParameter("monoInput");
+            mode->setValueNotifyingHost(0);
+            processor.rackB.add(type);
+            processor.prepareToPlay(48000, 256);
+            Buffer audio(2, 256);
+            juce::MidiBuffer midi;
+            audio.clear();
+            audio.setSample(1, 0, 1);
+            processor.processBlock(audio, midi);
+            mode->setValueNotifyingHost(1);
+            for (int i = 0; i < 80; ++i)
+            {
+                audio.clear();
+                processor.processBlock(audio, midi);
+            }
+            mode->setValueNotifyingHost(0);
+            float peak = 0;
+            for (int i = 0; i < 80; ++i)
+            {
+                audio.clear();
+                processor.processBlock(audio, midi);
+                peak = std::max(peak, audio.getMagnitude(1, 0, 256));
+            }
+            expect(peak == 0);
+        }
+
+        beginTest("Pending rack edits cannot expose a partial stereo preset");
+        PluginProcessor processor;
+        processor.prepareToPlay(48000, 64);
+        auto preset = Presets::capture(processor);
+        preset.setProperty("monoInput", 0, nullptr);
+        preset.setProperty("muteA", 1, nullptr);
+        processor.rack.add(Rack::Type::eq); // Unacknowledged on lane A.
+        expect(Presets::recall(processor, preset).wasOk());
+        Buffer audio(2, 64);
+        juce::MidiBuffer midi;
+        bool ready = false;
+        for (int i = 0; i < 250 && !ready; ++i)
+        {
+            fill(audio, 0.25f);
+            audio.applyGain(1, 0, 64, -0.5f);
+            processor.processBlock(audio, midi);
+            expect(audio.getMagnitude(0, 0, 64) == 0 && audio.getSample(1, 63) <= 0);
+            ready = audio.getSample(1, 63) == -0.125f;
+            juce::Thread::sleep(1);
+        }
+        expect(ready);
     }
 
     void dualRouting()

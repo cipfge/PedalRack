@@ -34,6 +34,7 @@ public:
     using Convolution = juce::dsp::Convolution;
     explicit IRLoader(std::shared_ptr<IRControls>);
     ~IRLoader();
+    void prime();
     void prepare(const ProcessingBlock::Spec&);
     int take() noexcept { return pending.exchange(-1); }
     void retire(int index) noexcept { slots[index].free.store(true, std::memory_order_release); }

@@ -114,6 +114,7 @@ private:
     PluginProcessor& owner;
     TextButton rackPresets { "Rack presets" }, effectPresets { "Effect presets" };
     ValueTree previousRack;
+    std::jthread presetWorker;
     void presetMenu(bool global);
     void choosePresetFile(bool save, const File&, const ValueTree&, const Rack::Key&, bool bottom);
     void applyPreset(const ValueTree&, const Rack::Key&, bool bottom);
@@ -1266,17 +1267,40 @@ void PluginEditor::View::applyPreset(const ValueTree& data, const Rack::Key& key
 {
     if (key.isEmpty())
     {
-        auto current = Presets::capture(owner);
-        if (auto result = Presets::recall(owner, data); result.failed())
-            return presetError(result.getErrorMessage());
-        previousRack = current;
-        lower = false;
-        selected = inputKey;
-        first = otherFirst = 0;
-        dragging.clear();
-        drop = -1;
+        if (!rackPresets.isEnabled())
+            return;
+        const auto current = Presets::capture(owner);
+        rackPresets.setEnabled(false);
+        rackPresets.setButtonText("Loading...");
+        presetWorker = std::jthread([safe = SafePointer<View>(this), &processor = owner,
+                                      preset = data.createCopy(), current]
+        {
+            auto staged = std::make_shared<Presets::PreparedRack>();
+            const auto result = staged->prepare(processor, preset);
+            MessageManager::callAsync([safe, staged, result, current]
+            {
+                if (!safe)
+                    return;
+                safe->rackPresets.setEnabled(true);
+                safe->rackPresets.setButtonText("Rack presets");
+                if (result.failed())
+                    return presetError(result.getErrorMessage());
+                if (!current.isEquivalentTo(Presets::capture(safe->owner)))
+                    return presetError("The rack changed during loading. Your edits have been kept.");
+                if (auto applied = staged->commit(safe->owner); applied.failed())
+                    return presetError(applied.getErrorMessage());
+                safe->previousRack = current;
+                safe->lower = false;
+                safe->selected = inputKey;
+                safe->first = safe->otherFirst = 0;
+                safe->dragging.clear();
+                safe->drop = -1;
+                safe->changed();
+            });
+        });
+        return;
     }
-    else if (!(bottom ? owner.rackB : owner.rack).applyPedalPreset(key, data))
+    if (!(bottom ? owner.rackB : owner.rack).applyPedalPreset(key, data))
         return presetError("Choose a preset for the selected effect.");
     changed();
 }

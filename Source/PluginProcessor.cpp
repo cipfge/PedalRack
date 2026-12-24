@@ -99,8 +99,7 @@ void PluginProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiB
 {
     const auto start = juce::Time::getHighResolutionTicks();
     tuner.capture(buffer);
-    engine.process(buffer);
-    tuner.applyMute(buffer);
+    engine.process(buffer, tuner.muteGain());
     const auto frames = buffer.getNumSamples();
     if (frames > 0)
     {

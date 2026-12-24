@@ -16,11 +16,10 @@ void Tuner::capture(const juce::AudioBuffer<float>& audio) noexcept
     std::copy_n(src + write.blockSize1, write.blockSize2, samples.data() + write.startIndex2);
 }
 
-void Tuner::applyMute(juce::AudioBuffer<float>& audio) noexcept
+juce::SmoothedValue<float>* Tuner::muteGain() noexcept
 {
     volume.setTargetValue(muted.load() ? 0.0f : 1.0f);
-    if (volume.isSmoothing() || volume.getCurrentValue() != 1.0f)
-        volume.applyGain(audio, audio.getNumSamples());
+    return volume.isSmoothing() || volume.getCurrentValue() != 1.0f ? &volume : nullptr;
 }
 
 void Tuner::enable(bool on)

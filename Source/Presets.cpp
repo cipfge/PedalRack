@@ -41,8 +41,9 @@ ValueTree capture(PluginProcessor& processor)
     return result;
 }
 
-Result recall(PluginProcessor& processor, const ValueTree& preset)
+Result PreparedRack::prepare(PluginProcessor& processor, const ValueTree& preset)
 {
+    settings = {};
     const auto invalid = Result::fail("Invalid rack preset.");
     if (!preset.hasType("RackPreset") || preset.getNumChildren() != 2 || !validNumbers(preset))
         return invalid;
@@ -66,14 +67,34 @@ Result recall(PluginProcessor& processor, const ValueTree& preset)
         if (!preset.hasProperty(id) || !std::isfinite(value) || value < range.start || value > range.end)
             return invalid;
     }
-    processor.rackB.restore(preset.getChild(1));
-    processor.rack.restore(preset.getChild(0));
+    if (auto result = processor.rack.stage(preset.getChild(0), a); result.failed())
+        return result;
+    if (auto result = processor.rackB.stage(preset.getChild(1), b); result.failed())
+        return result;
+    settings = preset.createCopy();
+    return Result::ok();
+}
+
+Result PreparedRack::commit(PluginProcessor& processor)
+{
+    if (!settings.isValid() || !Rack::installPair(processor.rack, a, processor.rackB, b))
+        return Result::fail("Audio configuration changed during loading. Please reload the preset.");
     for (auto id : routing)
     {
         auto* parameter = processor.parameters.getParameter(id);
-        parameter->setValueNotifyingHost(parameter->convertTo0to1(static_cast<float>(preset[id])));
+        parameter->setValueNotifyingHost(parameter->convertTo0to1(static_cast<float>(settings[id])));
     }
+    processor.engine.endPreset();
+    settings = {};
     return Result::ok();
+}
+
+Result recall(PluginProcessor& processor, const ValueTree& preset)
+{
+    PreparedRack next;
+    if (auto result = next.prepare(processor, preset); result.failed())
+        return result;
+    return next.commit(processor);
 }
 
 Result write(const File& file, const ValueTree& data)

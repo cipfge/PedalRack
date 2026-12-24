@@ -8,7 +8,7 @@ class Tuner
 public:
     void prepare(double rate) noexcept;
     void capture(const juce::AudioBuffer<float>&) noexcept;
-    void applyMute(juce::AudioBuffer<float>&) noexcept;
+    juce::SmoothedValue<float>* muteGain() noexcept;
 
     void enable(bool);
     void mute(bool value) { muted.store(value); }

@@ -19,7 +19,11 @@ public:
     void prepare(ProcessingBlock::Spec);
     void stop();
     void reset() noexcept;
-    void process(juce::AudioBuffer<float>&) noexcept;
+    void process(juce::AudioBuffer<float>&, juce::SmoothedValue<float>* outputTrim = nullptr) noexcept;
+
+    // Odd while the control thread updates routing. Both orders carry the next even revision.
+    uint64_t beginPreset() noexcept { return presetRevision.fetch_add(1) + 2; }
+    void endPreset() noexcept { presetRevision.fetch_add(1); }
 
     void holdRestore(bool hold, bool second = false) noexcept { restoring[second].store(hold); }
     bool laneRestoring(bool second) const noexcept { return restoring[second].load(); }
@@ -38,6 +42,8 @@ private:
     const std::atomic<float>* monoInput = nullptr;
     std::atomic<bool> stereo { false };
     bool wantsDual() const noexcept { return monoInput && stereo.load() && monoInput->load() < 0.5f; }
+    std::atomic<uint64_t> presetRevision { 0 };
+    uint64_t renderedRevision = 0;
     bool dual = false;
     juce::SmoothedValue<float> routeGain;
     std::atomic<int> reportedLatency { 0 };

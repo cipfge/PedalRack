@@ -35,18 +35,43 @@ void AudioEngine::reset() noexcept
     output.reset();
 }
 
-void AudioEngine::process(juce::AudioBuffer<float>& buffer) noexcept
+void AudioEngine::process(juce::AudioBuffer<float>& buffer, juce::SmoothedValue<float>* outputTrim) noexcept
 {
     juce::ScopedNoDenormals noDenormals;
+    const auto revision = presetRevision.load();
+    const bool switching = revision != renderedRevision;
+    // A previous edit may still need acknowledgement before its replacement
+    // can publish. Consume both orders even when we must silence this buffer.
+    blocks.beginBuffer(switching);
+    lower.beginBuffer(switching || !dual);
+    if ((revision & 1) || blocks.activeRevision() != revision || lower.activeRevision() != revision)
+    {
+        buffer.clear();
+        input.level.begin();
+        input.level.publish();
+        output.level.begin();
+        output.level.publish();
+        return;
+    }
     const bool requested = wantsDual();
+    if (switching)
+    {
+        renderedRevision = revision;
+        dual = requested;
+        if (monoInput && stereo.load())
+            mixer.syncRouting();
+        warmup = 0;
+        resume.setCurrentAndTargetValue(1);
+        routeGain.setCurrentAndTargetValue(0);
+    }
     if (dual != requested && routeGain.getCurrentValue() == 0.0f)
     {
         dual = requested;
+        if (!dual)
+            lower.reset();
         mixer.reset();
     }
     routeGain.setTargetValue(dual == requested ? 1.0f : 0.0f);
-    blocks.beginBuffer();
-    lower.beginBuffer(!dual);
     reportedLatency.store(dual ? std::max(blocks.activeLatency(), lower.activeLatency()) : blocks.activeLatency());
     const std::array loading { laneRestoring(false), laneRestoring(true) };
     const bool hold = !dual && loading[0];
@@ -86,8 +111,15 @@ void AudioEngine::process(juce::AudioBuffer<float>& buffer) noexcept
                     for (size_t ch = 0; ch < chunk.getNumChannels(); ++ch)
                         chunk.getChannelPointer(ch)[i] *= amount;
                 }
+            if (outputTrim != nullptr)
+                chunk.multiplyBy(*outputTrim);
             output.process(chunk);
         }
+    }
+    if (presetRevision.load() != revision)
+    {
+        buffer.clear();
+        output.level.begin();
     }
     input.level.publish();
     output.level.publish();

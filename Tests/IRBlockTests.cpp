@@ -1,4 +1,5 @@
 #include "PluginProcessor.h"
+#include "Presets.h"
 #include <juce_audio_formats/juce_audio_formats.h>
 
 namespace
@@ -66,6 +67,7 @@ public:
         taps.setSample(1, 3, 0.25f);
         expect(writeWave(stereo.getFile(), taps));
         expect(invalid.getFile().replaceWithText("invalid"));
+        presetRecall(mono.getFile(), invalid.getFile());
         accuracy(stereo.getFile(), delay.getFile());
         changes(mono.getFile(), invalid.getFile());
         replacement(mono.getFile());
@@ -89,6 +91,53 @@ public:
     }
 
 private:
+    void presetRecall(const juce::File& wav, const juce::File& invalid)
+    {
+        beginTest("Corrupt preset assets leave both live lanes and routing untouched");
+        PluginProcessor processor;
+        processor.prepareToPlay(48000, 64);
+        const auto original = Presets::capture(processor);
+        auto preset = original.createCopy();
+        preset.setProperty("monoInput", 0, nullptr);
+        auto a = preset.getChild(0);
+        auto b = preset.getChild(1);
+        a.appendChild(juce::ValueTree("IR", { { "id", "cab" }, { "path", wav.getFullPathName() } }), nullptr);
+        juce::TemporaryFile broken(".nam");
+        expect(broken.getFile().replaceWithText("invalid"));
+        b.appendChild(juce::ValueTree("NAM", { { "id", "amp" },
+            { "path", broken.getFile().getFullPathName() } }), nullptr);
+        expect(Presets::recall(processor, preset).failed());
+        expect(original.isEquivalentTo(Presets::capture(processor)));
+        const auto model = juce::File::getCurrentWorkingDirectory().getChildFile("lstm.nam");
+        b.getChild(0).setProperty("path", model.getFullPathName(), nullptr);
+        a.getChild(0).setProperty("path", invalid.getFullPathName(), nullptr);
+        expect(Presets::recall(processor, preset).failed());
+        expect(original.isEquivalentTo(Presets::capture(processor)));
+        Buffer audio(2, 1024);
+        juce::MidiBuffer midi;
+        constant(audio, 0.25f);
+        processor.processBlock(audio, midi);
+        expect(!processor.engine.isRestoring() && audio.getSample(0, 1023) == 0.25f);
+
+        beginTest("Staged recall rejects stale preparation and publishes ready IR and NAM together");
+        a.getChild(0).setProperty("path", wav.getFullPathName(), nullptr);
+        Presets::PreparedRack staged;
+        expect(staged.prepare(processor, preset).wasOk());
+        processor.prepareToPlay(48000, 128);
+        expect(staged.commit(processor).failed());
+        expect(original.isEquivalentTo(Presets::capture(processor)));
+        auto result = Presets::recall(processor, preset);
+        expect(result.wasOk(), result.getErrorMessage());
+        if (result.failed())
+            return;
+        expect(!processor.engine.isRestoring());
+        expect(!processor.rack.items().front().loading && !processor.rackB.items().front().loading);
+        constant(audio, 0.25f);
+        processor.processBlock(audio, midi);
+        expectWithinAbsoluteError(audio.getSample(0, 1023), 0.125f, 0.0001f);
+        expect(audio.getMagnitude(1, 512, 512) > 0);
+    }
+
     void load(IRBlock& block, const juce::File& file)
     {
         block.controls->load(file);

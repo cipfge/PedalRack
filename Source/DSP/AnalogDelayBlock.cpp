@@ -31,7 +31,7 @@ void AnalogDelayBlock::reset() noexcept
     updateTargets();
     for (auto* value : { &feedback, &blend, &depth, &active })
         value->setCurrentAndTargetValue(value->getTargetValue());
-    memory.clear();
+    // The valid count masks all old samples, including on a live lane switch.
     filters = {};
     writeIndex = valid = 0;
     phase = 0;

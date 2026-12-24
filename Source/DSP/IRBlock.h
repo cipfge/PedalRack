@@ -7,6 +7,7 @@ class IRBlock final : public ProcessingBlock
 public:
     std::string_view getTypeId() const noexcept override { return "ir"; }
     std::string_view getDisplayName() const noexcept override { return "Impulse Response"; }
+    void prime() { loader->prime(); }
     void prepare(const Spec&) override;
     void process(Audio) noexcept override;
     void reset() noexcept override;

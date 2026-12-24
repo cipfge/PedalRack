@@ -80,14 +80,14 @@ void Rack::publish()
         if (entry.incoming)
         {
             entry.incoming->setBypassed(slot.item.bypass);
-            if (running && slot.item.type != Type::nam)
+            if (running && !slot.prepared && slot.item.type != Type::nam)
                 entry.incoming->prepare(spec);
         }
         entries.emplace_back(entry);
     }
 
     // Rack is the sole structural producer. The consumer cannot make a settled chain busy.
-    const bool success = chain.publishRack(entries);
+    const bool success = chain.publishRack(entries, presetRevision);
     jassert(success);
     dirty = !success;
 }
@@ -302,18 +302,23 @@ void Rack::loadNext(std::unique_lock<std::mutex>& lock, Slot& source)
         }
         return;
     }
-    slot->item.loading = false;
-    slot->item.levels = model->levels();
-    slot->item.a2 = model->supportsA2();
-    slot->item.lite = item.lite && slot->item.a2;
-    slot->activeLite = slot->item.lite;
-    slot->activeFile = item.file;
-    slot->indicator = model->status();
-    slot->rate = model->expectedRate();
-    // Keep the published ID until the chain can crossfade its replacement.
-    slot->entry.incoming = std::move(model);
+    attachModel(*slot, std::move(model));
     dirty = true;
     publish();
+}
+
+void Rack::attachModel(Slot& slot, std::unique_ptr<NamBlock> model)
+{
+    slot.item.loading = false;
+    slot.item.levels = model->levels();
+    slot.item.a2 = model->supportsA2();
+    slot.item.lite = slot.item.lite && slot.item.a2;
+    slot.activeLite = slot.item.lite;
+    slot.activeFile = slot.item.file;
+    slot.indicator = model->status();
+    slot.rate = model->expectedRate();
+    // Keep the published ID until the chain can crossfade its replacement.
+    slot.entry.incoming = std::move(model);
 }
 
 
@@ -629,4 +634,68 @@ bool Rack::restore(const juce::ValueTree& tree)
     dirty = true;
     publish();
     return true;
+}
+
+
+juce::Result Rack::stage(const juce::ValueTree& tree, Staged& next) const
+{
+    ProcessingBlock::Spec config;
+    {
+        std::scoped_lock lock(mutex);
+        next.epoch = lifecycle;
+        config = running ? spec : ProcessingBlock::Spec { 48000, 512, 2 };
+    }
+    next.blocks.clear();
+    for (const auto node : tree)
+    {
+        try
+        {
+            auto slot = decode(node);
+            auto& item = slot.item;
+            if (item.file != juce::File())
+            {
+                if (item.ir)
+                    static_cast<IRBlock&>(*slot.entry.incoming).prime();
+                else
+                    attachModel(slot, std::make_unique<NamBlock>(
+                        std::filesystem::path(item.file.getFullPathName().toWideCharPointer()), item.lite, calibration));
+            }
+            if (auto* block = slot.entry.incoming.get())
+            {
+                block->setBypassed(item.bypass);
+                block->prepare(config);
+                if (slot.indicator && slot.indicator->load() == NamBlock::Status::failed)
+                    return juce::Result::fail("Cannot prepare " + item.file.getFileName());
+                slot.prepared = true;
+            }
+            next.blocks.push_back(std::move(slot));
+        }
+        catch (const std::exception& error)
+        {
+            return juce::Result::fail("Cannot prepare " + node["path"].toString() + "\n"
+                                      + juce::String::fromUTF8(error.what()));
+        }
+    }
+    return juce::Result::ok();
+}
+
+bool Rack::installPair(Rack& a, Staged& left, Rack& b, Staged& right)
+{
+    std::scoped_lock lock(a.mutex, b.mutex);
+    if (left.epoch != a.lifecycle || right.epoch != b.lifecycle)
+        return false;
+    const auto revision = a.engine.beginPreset();
+    a.install(left, revision);
+    b.install(right, revision);
+    return true;
+}
+
+void Rack::install(Staged& next, uint64_t revision)
+{
+    ++lifecycle;
+    presetRevision = revision;
+    slots.swap(next.blocks);
+    engine.holdRestore(false, second);
+    dirty = true;
+    publish();
 }

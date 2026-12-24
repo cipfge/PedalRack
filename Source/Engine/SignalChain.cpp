@@ -253,7 +253,7 @@ void SignalChain::reset() noexcept
         storage[order.slots[i]]->reset();
 }
 
-bool SignalChain::publishRack(const std::vector<std::reference_wrapper<Entry>>& entries)
+bool SignalChain::publishRack(const std::vector<std::reference_wrapper<Entry>>& entries, uint64_t revision)
 {
     std::scoped_lock lock(control);
     if (entries.size() > capacity || !reclaim())
@@ -261,6 +261,7 @@ bool SignalChain::publishRack(const std::vector<std::reference_wrapper<Entry>>& 
 
     // Validate the whole order before taking ownership of any incoming block.
     Order next;
+    next.revision = revision;
     for (Entry& entry : entries)
     {
         if (!entry.incoming)

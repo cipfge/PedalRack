@@ -63,6 +63,7 @@ private:
     {
         Item item;
         SignalChain::Entry entry;
+        bool prepared = false;
         uint64_t request = 0;
         juce::File activeFile;
         bool activeLite = false;
@@ -70,6 +71,20 @@ private:
         std::shared_ptr<const NamBlock::Indicator> indicator;
     };
 
+public:
+    class Staged
+    {
+        friend class Rack;
+        std::vector<Slot> blocks;
+        uint64_t epoch = 0;
+    };
+    juce::Result stage(const juce::ValueTree&, Staged&) const;
+    static bool installPair(Rack&, Staged&, Rack&, Staged&);
+
+private:
+    static void attachModel(Slot&, std::unique_ptr<NamBlock>);
+    void install(Staged&, uint64_t);
+    uint64_t presetRevision = 0;
     Slot* find(const Key&);
     static juce::ValueTree encode(const Slot&);
     static Slot decode(const juce::ValueTree&);
