@@ -1647,8 +1647,9 @@ private:
         processor.rackB.add(Rack::Type::nam);
         expect(processor.rackB.items().front().namStyle == Rack::NamStyle::amp);
         auto tone = rack.items().front().namEQ;
-        expect(!tone->enabled && tone->knobs[1] == 5);
-        tone->enabled = true;
+        expect(tone->enabled && tone->knobs[1] == 5);
+        expect(processor.rackB.items().front().namEQ->enabled.load());
+        processor.rackB.items().front().namEQ->enabled = false;
         tone->knobs[1] = 7.5f;
         auto control = rack.items().front().outputMode;
         expect(control->load() == NamOutput::raw);
@@ -1680,6 +1681,7 @@ private:
         expect(rack.items().back().namEQ->knobs[1] == 7.5f);
         expect(processor.rackB.items().front().namStyle == Rack::NamStyle::amp);
         expect(!rack.items().back().inputCalibration->load());
+        expect(!processor.rackB.items().front().namEQ->enabled);
         juce::MemoryBlock session;
         processor.getStateInformation(session);
         PluginProcessor restored;
@@ -1689,6 +1691,7 @@ private:
         expect(restored.rack.items().back().namStyle == Rack::NamStyle::pedal);
         expect(restored.rack.items().front().namEQ->enabled && restored.rack.items().front().namEQ->knobs[1] == 3.f);
         expect(restored.rackB.items().front().namStyle == Rack::NamStyle::amp);
+        expect(!restored.rackB.items().front().namEQ->enabled);
         expectWithinAbsoluteError(processor.parameters.getRawParameterValue("interfaceInput")->load(), 16.f, 0.001f);
         expect(rack.items().front().outputMode->load() == NamOutput::calibrated);
         expect(rack.items().back().outputMode->load() == NamOutput::normalized);

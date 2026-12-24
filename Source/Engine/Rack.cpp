@@ -145,8 +145,12 @@ Rack::Key Rack::add(Type type, bool front, NamStyle style)
         return {};
     juce::ValueTree node(nodeName(type));
     node.setProperty("id", juce::Uuid().toString(), nullptr);
-    if (type == Type::nam && style == NamStyle::pedal)
-        node.setProperty("pedalCapture", true, nullptr);
+    if (type == Type::nam)
+    {
+        node.setProperty("eqEnabled", true, nullptr);
+        if (style == NamStyle::pedal)
+            node.setProperty("pedalCapture", true, nullptr);
+    }
     if (type == Type::ir)
     {
         node.setProperty("low", IRControls::defaultLowCut, nullptr);

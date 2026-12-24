@@ -33,7 +33,7 @@ These are approximate digital models. Match the volume against bypass before com
 
 **Input calibration** is off by default. Enable it separately on each NAM block that has input level metadata. The interface reference is shared across all captures. Set the interface reference to the input level in dBu that reaches 0 dBFS at your current gain setting.
 
-Each NAM amp or pedal has its own **EQ** after the model. Switch it on to adjust Bass, Middle and Treble from 0 to 10. Double-click a knob to return it to 5.0 (flat). Switching EQ off preserves the knob settings. Rack presets and host sessions remember them.
+Each NAM amp or pedal has its own **EQ** after the model. New captures start with EQ on and Bass, Middle and Treble at 5.0 (flat). Double-click a knob to return it to 5.0 (flat). Switching EQ off preserves the knob settings. Rack presets and host sessions remember them.
 
 Choose an **Output mode** for each capture independently of input calibration.
 
