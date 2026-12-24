@@ -35,7 +35,26 @@ if(WIN32)
         DEPENDS "${icon_svg}"
         VERBATIM)
     file(CONFIGURE OUTPUT "${icon_rc}" CONTENT "1 ICON \"${icon_ico}\"\n")
-    target_sources(PedalRack_Standalone PRIVATE "${icon_ico}" "${icon_rc}")
+    # Generate the shared icon once even when both wrappers build in parallel.
+    add_custom_target(PedalRackIcon DEPENDS "${icon_ico}")
+    foreach(wrapper IN ITEMS PedalRack_Standalone PedalRack_VST3)
+        add_dependencies(${wrapper} PedalRackIcon)
+        target_sources(${wrapper} PRIVATE "${icon_rc}")
+    endforeach()
+
+    # Explorer displays the bundle folder, not the module inside Contents.
+    set(vst3_bundle "$<TARGET_FILE_DIR:PedalRack_VST3>/../..")
+    set(icon_ini "${CMAKE_CURRENT_BINARY_DIR}/desktop.ini")
+    file(CONFIGURE OUTPUT "${icon_ini}" NEWLINE_STYLE CRLF CONTENT [=[
+[.ShellClassInfo]
+IconResource=Contents\Resources\PedalRack.ico,0
+]=])
+    add_custom_command(TARGET PedalRack_VST3 POST_BUILD
+        COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${icon_ico}" "${vst3_bundle}/Contents/Resources/PedalRack.ico"
+        COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${icon_ini}" "${vst3_bundle}/desktop.ini"
+        COMMAND attrib +s +h "$<SHELL_PATH:${vst3_bundle}/desktop.ini>"
+        COMMAND attrib +r "$<SHELL_PATH:${vst3_bundle}>"
+        VERBATIM)
 endif()
 
 target_sources(PedalRack PRIVATE
