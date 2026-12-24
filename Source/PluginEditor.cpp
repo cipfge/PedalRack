@@ -106,6 +106,10 @@ private:
     void drawChain(Graphics&);
     void drawPanel(Graphics&);
     int slotAt(Point<int>) const;
+    Rectangle<int> dragTile(int i) const;
+    int dropIndex(Point<int>) const;
+    void drawDrop(Graphics&);
+    Point<int> dragPosition;
     int index() const;
     Rectangle<int> tile(int) const;
     Rectangle<int> powerBox(int) const;
@@ -935,7 +939,7 @@ void PluginEditor::View::drawDual(Graphics& g)
         {
             const auto& item = items[static_cast<size_t>(offset + c)];
             const auto box = laneTile(c, bottom, count);
-            const bool active = current && (selected == item.key || drop == offset + c);
+            const bool active = current && selected == item.key;
             const auto ink = active ? accent : RackLook::muted;
             g.setColour(look.minimal ? Colour(0xff202020) : Colour(0xff171d22));
             g.fillRoundedRectangle(box.toFloat(), 7);
@@ -1024,11 +1028,11 @@ void PluginEditor::View::drawChain(Graphics& g)
                                        : compact ? String(pedalArt(item.type).label) : pedalName(item.type);
         if (look.minimal)
         {
-            const auto colour = active || drop == i ? look.accent() : RackLook::muted;
+            const auto colour = active ? look.accent() : RackLook::muted;
             g.setColour(Colour(0xff1d1d1d));
             g.fillRoundedRectangle(box.toFloat(), 7);
             g.setColour(colour);
-            g.drawRoundedRectangle(box.toFloat(), 7, active || drop == i ? 2.0f : 1.0f);
+            g.drawRoundedRectangle(box.toFloat(), 7, active ? 2.0f : 1.0f);
             const auto icon = box.reduced(compact ? 6 : 16, 0).withTrimmedTop(compact ? 39 : 32).withTrimmedBottom(39);
             const auto ink = item.bypass ? RackLook::line : colour;
             if (isPedal)
@@ -1041,9 +1045,9 @@ void PluginEditor::View::drawChain(Graphics& g)
         else
         {
             const auto art = cab ? box.withSizeKeepingCentre(std::min(184, box.getWidth()), 183) : box;
-            if (active || drop == i)
+            if (active)
             {
-                g.setColour(look.accent().withAlpha(drop == i ? 0.26f : 0.06f));
+                g.setColour(look.accent().withAlpha(0.06f));
                 g.fillRoundedRectangle(art.toFloat(), 10);
                 g.setColour(look.accent());
                 g.drawRoundedRectangle(art.toFloat(), 10, 2.5f);
@@ -1250,6 +1254,8 @@ void PluginEditor::View::paint(Graphics& g)
          16, Colours::white, Justification::centredRight);
     if (two) drawDual(g);
     else drawChain(g);
+    if (drop >= 0)
+        drawDrop(g);
     drawPanel(g);
     text(g, "DSP   " + String(owner.processingLoad(), 1) + "%", { 914, 659, 180, 37 }, 17,
          look.accent(), Justification::centredRight);
@@ -1429,6 +1435,7 @@ void PluginEditor::View::showMenu(bool adding, bool front)
 void PluginEditor::View::mouseDown(const MouseEvent& e)
 {
     dragging.clear();
+    drop = -1;
     if (e.y < 60 || e.y > 325)
         return;
     if (e.x < 115 || e.x >= 1005)
@@ -1461,25 +1468,74 @@ void PluginEditor::View::mouseDoubleClick(const MouseEvent&)
         load.triggerClick();
 }
 
-void PluginEditor::View::mouseDrag(const MouseEvent& e)
+Rectangle<int> PluginEditor::View::dragTile(int i) const
 {
-    if (dragging.isEmpty() || e.getDistanceFromDragStart() < 5)
-        return;
-    drop = slotAt(e.getPosition());
-    if (drop >= static_cast<int>(rows.size()))
-        drop = -1;
-    repaint();
+    return two ? laneTile(i - first, lower, tileCount()) : tile(i).withHeight(237);
 }
 
-void PluginEditor::View::mouseUp(const MouseEvent&)
+int PluginEditor::View::dropIndex(Point<int> pos) const
 {
-    if (dragging.isNotEmpty() && drop >= 0 && selected == dragging && index() >= 0)
-    {
-        const int steps = drop - index();
-        for (int n = 0; n < std::abs(steps); ++n)
-            rack().move(dragging, steps > 0 ? 1 : -1);
+    const int source = index();
+    const int end = first + tileCount();
+    if (dragging.isEmpty() || dragging != selected || source < first || source >= end)
+        return -1;
+    const auto lane = dragTile(first).withX(two ? 158 : 125).withWidth(two ? 598 : 870);
+    if (!lane.expanded(0, 6).contains(pos))
+        return -1;
+
+    // Choose a gap by tile centres, then account for removing the source.
+    int gap = first;
+    while (gap < end && pos.x >= dragTile(gap).getCentreX())
+        ++gap;
+    const int target = gap > source ? gap - 1 : gap;
+    return target == source ? -1 : target;
+}
+
+void PluginEditor::View::drawDrop(Graphics& g)
+{
+    const int source = index();
+    if (source < 0 || drop != dropIndex(dragPosition))
+        return;
+    const auto box = dragTile(drop);
+    const int gap = drop + (drop > source ? 1 : 0);
+    const int x = gap == first ? box.getX() - 3
+                : gap == first + tileCount() ? box.getRight() + 3
+                : (dragTile(gap - 1).getRight() + dragTile(gap).getX()) / 2;
+    const auto accent = look.accent();
+    g.setColour(Colours::black.withAlpha(0.62f));
+    g.fillRoundedRectangle(dragTile(source).toFloat(), 7);
+    const auto line = Rectangle<int>(x - 2, box.getY() - 3, 4, box.getHeight() + 6);
+    g.setColour(Colours::black.withAlpha(0.85f));
+    g.fillRoundedRectangle(line.expanded(2).toFloat(), 4);
+    g.setColour(accent);
+    g.fillRoundedRectangle(line.toFloat(), 2);
+    for (int y : { line.getY(), line.getBottom() })
+        g.fillEllipse(static_cast<float>(x - 5), static_cast<float>(y - 5), 10, 10);
+
+    const auto& item = rows[static_cast<size_t>(source)];
+    const String name = item.isPedal() ? pedalName(item.type) : String(item.ir ? "IR" : "NAM");
+    const int left = x < (two ? 455 : 560) ? x + 12 : x - 162;
+    const Rectangle<int> badge(left, std::clamp(dragPosition.y - 42, box.getY(), box.getBottom() - 30), 150, 30);
+    g.setColour(Colour(0xff121619));
+    g.fillRoundedRectangle(badge.toFloat(), 7);
+    g.setColour(accent);
+    g.drawRoundedRectangle(badge.toFloat(), 7, 1.5f);
+    text(g, name + "  #" + String(drop + 1), badge.reduced(5, 0), 15);
+}
+
+void PluginEditor::View::mouseDrag(const MouseEvent& e)
+{
+    if (dragging.isEmpty())
+        return;
+    dragPosition = e.getPosition();
+    drop = e.getDistanceFromDragStart() < 5 ? -1 : dropIndex(dragPosition);
+    repaint(115, 60, 890, 265);
+}
+
+void PluginEditor::View::mouseUp(const MouseEvent& e)
+{
+    if (drop >= 0 && drop == dropIndex(e.getPosition()) && rack().moveTo(dragging, drop))
         changed();
-    }
     dragging.clear();
     drop = -1;
     repaint();

@@ -50,6 +50,7 @@ public:
     Key duplicate(const Key&);
     bool remove(const Key&);
     bool move(const Key&, int direction);
+    bool moveTo(const Key&, int position);
     bool bypass(const Key&, bool);
     bool load(const Key&, const juce::File&);
     bool selectLite(const Key&, bool);

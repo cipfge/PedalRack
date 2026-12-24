@@ -87,6 +87,7 @@ public:
         routeChanges();
         emptyMonoRack();
         rackScrolling();
+        dragPlacement();
         stereoScrolling();
         gateControls();
         pedals();
@@ -809,6 +810,55 @@ private:
         check(true);
         gate->setValueNotifyingHost(0.0f);
         check(false);
+    }
+
+    void dragPlacement()
+    {
+        beginTest("Insertion marker matches the released order in either theme and lane");
+        for (auto style : { PluginEditor::Theme::classic, PluginEditor::Theme::minimalistic })
+            for (int lane : { 0, 1, 2 })
+            {
+                PluginProcessor processor;
+                processor.parameters.getParameter("monoInput")->setValueNotifyingHost(lane == 0 ? 1.f : 0.f);
+                processor.prepareToPlay(48000, 64);
+                auto& rack = lane == 2 ? processor.rackB : processor.rack;
+                const auto a = rack.add(Rack::Type::eq);
+                const auto b = rack.add(Rack::Type::fuzz);
+                const auto c = rack.add(Rack::Type::chorus);
+                PluginEditor editor(processor, style);
+                auto* view = editor.getChildComponent(0);
+                const float y = lane == 0 ? 170.f : lane == 1 ? 125.f : 255.f;
+                const auto event = [&](float from, float x, float height)
+                {
+                    return juce::MouseEvent(juce::Desktop::getInstance().getMainMouseSource(),
+                        { x, height }, juce::ModifierKeys::leftButtonModifier, 0, 0, 0, 0, 0,
+                        view, view, {}, { from, y }, {}, 1, x != from);
+                };
+                const float start = lane == 0 ? 320.f : 260.f;
+                const int gap = lane == 0 ? 680 : 455;
+                const auto drag = event(start, static_cast<float>(gap), y);
+                view->mouseDown(event(start, start, y));
+                view->mouseDrag(drag);
+                const auto image = view->createComponentSnapshot(view->getLocalBounds());
+                expect(image.getPixelAt(gap, static_cast<int>(y)) ==
+                       (style == PluginEditor::Theme::classic ? RackLook::cyan : juce::Colour(0xff99f5cc)));
+                expect(rack.items().front().key == a);
+                view->mouseUp(drag);
+                auto rows = rack.items();
+                expect(rows[0].key == b && rows[1].key == a && rows[2].key == c);
+
+                view->mouseDown(event(start, start, y));
+                view->mouseDrag(drag);
+                view->mouseUp(event(start, 600, lane == 1 ? 255.f : 80.f + (lane == 0 ? 300.f : 0.f)));
+                expect(rack.items().front().key == b);
+
+                const float last = lane == 0 ? 800.f : 520.f;
+                view->mouseDown(event(last, last, y));
+                view->mouseDrag(event(last, 205, y));
+                view->mouseUp(event(last, 205, y));
+                rows = rack.items();
+                expect(rows[0].key == c && rows[1].key == b && rows[2].key == a);
+            }
     }
 
     void rackScrolling()

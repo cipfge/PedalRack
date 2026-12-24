@@ -191,6 +191,24 @@ bool Rack::move(const Key& key, int direction)
     return true;
 }
 
+bool Rack::moveTo(const Key& key, int position)
+{
+    std::scoped_lock lock(mutex);
+    auto* source = find(key);
+    if (!source || position < 0 || position >= static_cast<int>(slots.size()))
+        return false;
+    auto* target = &slots[static_cast<size_t>(position)];
+    if (source == target)
+        return false;
+    if (source < target)
+        std::rotate(source, source + 1, target + 1);
+    else
+        std::rotate(target, source, source + 1);
+    dirty = true;
+    publish();
+    return true;
+}
+
 bool Rack::bypass(const Key& key, bool value)
 {
     std::scoped_lock lock(mutex);
