@@ -134,6 +134,44 @@ private:
             block.process(ProcessingBlock::Audio(audio));
             expect(audio.getSample(0, 47999) == 0.25f && block.tailSeconds() == 0);
         }
+
+        beginTest("Reverb automation settles to the same response as a fresh prepare");
+        ReverbBlock updated;
+        updated.prepare({ 48000, 128, 2 });
+        updated.controls->mode = ReverbControls::plate;
+        updated.prepare({ 96000, 128, 2 });
+        for (int step = 0; step < 3; ++step)
+        {
+            if (step == 1) updated.controls->tone = 9;
+            if (step == 2) updated.controls->time = 1;
+            Buffer silence(2, 128);
+            for (int i = 0; i < 40; ++i)
+            {
+                silence.clear();
+                updated.process(ProcessingBlock::Audio(silence));
+            }
+            ReverbBlock reference;
+            reference.controls->mode = ReverbControls::plate;
+            reference.controls->tone = updated.controls->tone.load();
+            reference.controls->time = updated.controls->time.load();
+            reference.prepare({ 96000, 128, 2 });
+            Buffer actual(2, 128), expected(2, 128);
+            float error = 0;
+            for (int i = 0; i < 96; ++i)
+            {
+                actual.clear();
+                if (i == 0) actual.setSample(0, 0, 1);
+                expected.makeCopyOf(actual);
+                updated.process(ProcessingBlock::Audio(actual));
+                reference.process(ProcessingBlock::Audio(expected));
+                for (int ch = 0; ch < 2; ++ch)
+                    actual.addFrom(ch, 0, expected, ch, 0, 128, -1.0f);
+                error = std::max(error, actual.getMagnitude(0, 128));
+            }
+            expect(error < 1.0e-6f);
+            updated.reset();
+        }
+
         PluginProcessor processor;
         auto& rack = processor.rack;
         const auto key = rack.add(Rack::Type::reverb);

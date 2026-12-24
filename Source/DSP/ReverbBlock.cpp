@@ -25,14 +25,24 @@ void ReverbBlock::prepare(const Spec& spec)
     reset();
 }
 
-void ReverbBlock::targets() noexcept
+void ReverbBlock::targets(bool force) noexcept
 {
     mix.setTargetValue(controls->level.load() * 0.1f);
-    const double cutoff = (mode == Mode::plate ? 2000 : 950) * std::pow(10.0, controls->tone.load() * 0.1);
-    damping.setTargetValue(static_cast<float>(1 - std::exp(-juce::MathConstants<double>::twoPi * cutoff / rate)));
-    const double rt60 = seconds(mode, controls->time.load());
-    for (auto& line : lines)
-        line.decay.setTargetValue(static_cast<float>(std::pow(0.001, line.length / (rate * rt60))));
+    const auto tone = controls->tone.load();
+    if (force || tone != lastTone)
+    {
+        lastTone = tone;
+        const double cutoff = (mode == Mode::plate ? 2000 : 950) * std::pow(10.0, tone * 0.1);
+        damping.setTargetValue(static_cast<float>(1 - std::exp(-juce::MathConstants<double>::twoPi * cutoff / rate)));
+    }
+    const auto time = controls->time.load();
+    if (force || time != lastTime)
+    {
+        lastTime = time;
+        const double rt60 = seconds(mode, time);
+        for (auto& line : lines)
+            line.decay.setTargetValue(static_cast<float>(std::pow(0.001, line.length / (rate * rt60))));
+    }
 }
 
 void ReverbBlock::startMode(int next) noexcept
@@ -50,7 +60,7 @@ void ReverbBlock::startMode(int next) noexcept
         line.low = 0;
         line.length = juce::roundToInt(lengths[i] * scale[static_cast<size_t>(mode)] * rate * 0.001);
     }
-    targets();
+    targets(true); // Mode and sample rate affect both coefficients.
     for (auto& line : lines)
         line.decay.setCurrentAndTargetValue(line.decay.getTargetValue());
     damping.setCurrentAndTargetValue(damping.getTargetValue());

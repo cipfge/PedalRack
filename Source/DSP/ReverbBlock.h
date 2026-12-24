@@ -39,6 +39,7 @@ private:
     float envelope = 0, release = 0;
     int mode = 0, cursor = 0, valid = 0, echo = 0, window = 0;
     void startMode(int) noexcept;
-    void targets() noexcept;
+    float lastTone = 0, lastTime = 0;
+    void targets(bool force = false) noexcept;
     float read(int channel, int distance) const noexcept;
 };
