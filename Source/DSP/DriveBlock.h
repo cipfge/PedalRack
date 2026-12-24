@@ -36,5 +36,8 @@ private:
     using Oversampler = juce::dsp::Oversampling<float>;
     std::unique_ptr<Oversampler> oversampler;
     juce::dsp::DryWetMixer<float> mixer { 128 };
+    static constexpr double fadeSeconds = 0.05;
     int delay = 0;
+    int fadeSamples = 0;
+    int remaining = 0;
 };

@@ -7,6 +7,8 @@ void DriveBlock::prepare(const Spec& spec)
     oversampler->initProcessing(spec.maximumBlockSize);
     delay = juce::roundToInt(oversampler->getLatencyInSamples());
     mixer.prepare(spec);
+    mixer.setRampLength(juce::Seconds { fadeSeconds });
+    fadeSamples = static_cast<int>(std::ceil(spec.sampleRate * fadeSeconds));
     mixer.setWetLatency(static_cast<float>(delay));
     const auto rate = spec.sampleRate * 4.0;
     radians = juce::MathConstants<float>::twoPi / static_cast<float>(rate);
@@ -25,15 +27,29 @@ void DriveBlock::reset() noexcept
     updateTargets();
     mixer.setWetMixProportion(isBypassed() ? 0.0f : 1.0f);
     mixer.reset();
+    remaining = fadeSamples;
     for (auto* smoother : { &gain, &filterCoeff, &level })
         smoother->setCurrentAndTargetValue(smoother->getTargetValue());
 }
 
 void DriveBlock::process(Audio audio) noexcept
 {
-    updateTargets();
-    mixer.setWetMixProportion(isBypassed() ? 0.0f : 1.0f);
+    const bool bypass = isBypassed();
+    mixer.setWetMixProportion(bypass ? 0.0f : 1.0f);
     mixer.pushDrySamples(audio);
+    if (bypass && remaining == 0)
+    {
+        // The mixer continues advancing its dry delay after the wet fade ends.
+        mixer.mixWetSamples(audio);
+        return;
+    }
+    updateTargets();
+    if (remaining == 0)
+    {
+        resetCircuit();
+        oversampler->reset();
+    }
+    remaining = bypass ? std::max(0, remaining - static_cast<int>(audio.getNumSamples())) : fadeSamples;
     auto high = oversampler->processSamplesUp(audio);
     processWet(high);
     oversampler->processSamplesDown(audio);

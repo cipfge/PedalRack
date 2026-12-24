@@ -53,6 +53,7 @@ struct NamBlock::Model
 struct NamBlock::Render
 {
     NamEQ tone;
+    bool suspended = false;
     std::vector<std::unique_ptr<nam::DSP>> channels;
     std::unique_ptr<RateConverter> converter;
     juce::AudioBuffer<float> output, wet, delayLine;
@@ -179,8 +180,34 @@ void NamBlock::process(Audio audio) noexcept
     if (count > static_cast<size_t>((r.converter ? r.wet : r.output).getNumSamples()))
         return;
     auto wet = Audio(r.converter ? r.wet : r.output).getSubBlock(0, count);
+    r.mix.setTargetValue(isBypassed() ? 0.0f : 1.0f);
+    const int delay = latencySamples();
+    if (!r.mix.isSmoothing() && r.mix.getCurrentValue() == 0.f)
+    {
+        // Keep only the latency-compensated dry path running during bypass.
+        r.suspended = true;
+        if (delay > 0)
+        {
+            for (size_t i = 0; i < count; ++i)
+            {
+                for (size_t ch = 0; ch < audio.getNumChannels(); ++ch)
+                    std::swap(audio.getChannelPointer(ch)[i], r.delayLine.getWritePointer(static_cast<int>(ch))[r.position]);
+                if (++r.position >= delay)
+                    r.position = 0;
+            }
+        }
+        return;
+    }
     if (valid)
     {
+        if (r.suspended)
+        {
+            // Core Reset may allocate. Resume its state under the wet fade.
+            if (r.converter)
+                r.converter->reset();
+            r.tone.reset(*eq);
+            r.suspended = false;
+        }
         r.updateGains(calibration, model->levels);
         auto source = audio;
         if (r.inputGain.isSmoothing() || r.inputGain.getCurrentValue() != 1.0f)
@@ -220,8 +247,6 @@ void NamBlock::process(Audio audio) noexcept
     if (valid && (r.outputGain.isSmoothing() || r.outputGain.getCurrentValue() != 1.0f))
         wet.multiplyBy(r.outputGain);
 
-    r.mix.setTargetValue(isBypassed() ? 0.0f : 1.0f);
-    const int delay = latencySamples();
     if (delay == 0 && !r.mix.isSmoothing())
     {
         if (valid && r.mix.getCurrentValue() > 0)

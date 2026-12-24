@@ -23,6 +23,8 @@ private:
         juce::dsp::FirstOrderTPTFilter<float> first;
         std::array<juce::dsp::StateVariableTPTFilter<float>, 4> sections;
         std::array<juce::SmoothedValue<float>, 4> weights;
+        int order = 2;
+        bool fading = false;
         void reset() noexcept;
         void cutoff(float);
         juce::SmoothedValue<float> frequency, mix;
@@ -37,5 +39,6 @@ private:
     juce::AudioBuffer<float> currentBuffer, previousBuffer;
     Cut low, high;
     juce::SmoothedValue<float> gain, wet, transition;
-    int current = -1, previous = -1;
+    int current = -1;
+    int previous = -1;
 };

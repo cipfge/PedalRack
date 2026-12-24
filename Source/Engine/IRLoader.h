@@ -1,6 +1,7 @@
 #pragma once
 
 #include "ProcessingBlock.h"
+#include <condition_variable>
 #include <mutex>
 #include <thread>
 
@@ -33,6 +34,7 @@ private:
     friend class IRLoader;
     mutable std::mutex mutex;
     State state;
+    std::condition_variable_any requested;
 };
 
 // All convolution objects stay in fixed slots. The audio thread only leases indices.

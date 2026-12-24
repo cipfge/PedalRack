@@ -9,6 +9,7 @@ void IRControls::load(const juce::File& file)
     state.error.clear();
     state.loading = true;
     ++state.generation;
+    requested.notify_one();
 }
 
 juce::File IRControls::adjacentFile(int direction) const
@@ -51,6 +52,7 @@ void IRControls::requestRebuild()
         state.loading = true;
         state.error.clear();
         ++state.generation;
+        requested.notify_one();
     }
 }
 
@@ -165,11 +167,21 @@ void IRLoader::run(std::stop_token stop)
 {
     while (!stop.stop_requested())
     {
+        bool retiring = false;
         {
             std::scoped_lock lock(lifecycle);
             update();
+            retiring = std::count_if(slots.begin(), slots.end(),
+                                     [](const Slot& slot) { return slot.dsp != nullptr; }) > 1;
         }
-        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        // Audio only marks slots free. Poll during replacement, sleep between requests.
+        std::unique_lock lock(controls->mutex);
+        const auto generation = controls->state.generation;
+        if (generation != completed || retiring)
+            controls->requested.wait_for(lock, stop, std::chrono::milliseconds(10),
+                                         [&] { return controls->state.generation != generation; });
+        else
+            controls->requested.wait(lock, stop, [&] { return controls->state.generation != completed; });
     }
 }
 

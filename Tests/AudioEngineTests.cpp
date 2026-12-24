@@ -1269,6 +1269,13 @@ private:
                     block.process(ProcessingBlock::Audio(impulse));
                     for (int n = 0; n < 257; ++n)
                         expectWithinAbsoluteError(impulse.getSample(0, n), n == delay ? 1.0f : 0.0f, 0.00001f);
+                    block.setBypassed(false);
+                    for (int i = 0; i < 24; ++i)
+                    {
+                        fill(impulse, 0.125f);
+                        block.process(ProcessingBlock::Audio(impulse));
+                    }
+                    expect(std::isfinite(impulse.getSample(0, 256)) && impulse.getSample(0, 256) != 0.125f);
                 }
             }
         }
@@ -1617,7 +1624,31 @@ private:
                 calibrated.process(ProcessingBlock::Audio(a));
             }
             expect(a.getSample(0, 127) == 0.125f);
+            const int latency = calibrated.latencySamples();
+            for (int i = 0; i < 4; ++i)
+            {
+                a.clear();
+                calibrated.process(ProcessingBlock::Audio(a));
+            }
+            a.clear();
+            a.setSample(0, 0, 1.f);
+            for (int offset = 0; offset <= latency + 128; offset += 128)
+            {
+                calibrated.process(ProcessingBlock::Audio(a));
+                for (int n = 0; n < 128; ++n)
+                {
+                    expect(a.getSample(0, n) == (offset + n == latency ? 1.f : 0.f));
+                    expect(a.getSample(1, n) == 0.f);
+                }
+                a.clear();
+            }
             calibrated.setBypassed(false);
+            for (int i = 0; i < 12; ++i)
+            {
+                fill(a, 0.125f);
+                calibrated.process(ProcessingBlock::Audio(a));
+            }
+            expect(std::isfinite(a.getSample(0, 127)) && a.getSample(0, 127) != 0.125f);
         }
 
         beginTest("NAM output modes change independently of input calibration");

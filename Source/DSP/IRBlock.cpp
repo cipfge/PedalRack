@@ -19,6 +19,8 @@ std::unique_ptr<ProcessingBlock> IRBlock::duplicate() const
 void IRBlock::Cut::prepare(const Spec& spec, bool highPass, float hz, int slope)
 {
     maximum = static_cast<float>(spec.sampleRate * 0.49);
+    order = slope / 6;
+    fading = false;
     first.setType(highPass ? juce::dsp::FirstOrderTPTFilterType::highpass
                            : juce::dsp::FirstOrderTPTFilterType::lowpass);
     first.prepare(spec);
@@ -56,10 +58,31 @@ void IRBlock::Cut::cutoff(float hz)
 
 void IRBlock::Cut::target(float hz, int slope)
 {
-    for (size_t i = 0; i < weights.size(); ++i)
-        weights[i].setTargetValue(slope == 6 * static_cast<int>(i + 1) ? 1.f : 0.f);
+    if (order != slope / 6)
+    {
+        // Clear only dormant histories. Preserve the outgoing response during the fade.
+        if (!fading)
+        {
+            if (order != 1 && order != 3) first.reset();
+            if (order != 2) sections[0].reset();
+            if (order != 3) sections[1].reset();
+            if (order != 4)
+            {
+                sections[2].reset();
+                sections[3].reset();
+            }
+        }
+        order = slope / 6;
+        fading = true;
+        for (size_t i = 0; i < weights.size(); ++i)
+            weights[i].setTargetValue(order == static_cast<int>(i + 1) ? 1.f : 0.f);
+    }
     if (hz > 0)
+    {
+        if (mix.getCurrentValue() == 0.f)
+            reset();
         frequency.setTargetValue(std::min(maximum, hz));
+    }
     mix.setTargetValue(hz > 0 ? 1.0f : 0.0f);
 }
 
@@ -67,14 +90,30 @@ void IRBlock::Cut::advance()
 {
     if (frequency.isSmoothing())
         cutoff(frequency.getNextValue());
-    for (auto& weight : weights)
-        weight.getNextValue();
+    if (fading)
+    {
+        fading = false;
+        for (auto& weight : weights)
+        {
+            weight.getNextValue();
+            fading |= weight.isSmoothing();
+        }
+    }
     amount = mix.getNextValue();
 }
 
 float IRBlock::Cut::apply(int channel, float sample) noexcept
 {
-    // Keep each order warm so switching slopes crossfades settled responses.
+    if (amount == 0.f)
+        return sample;
+    if (!fading)
+    {
+        if (order == 2) return sample + amount * (sections[0].processSample(channel, sample) - sample);
+        if (order == 1) return sample + amount * (first.processSample(channel, sample) - sample);
+        const float result = order == 3 ? sections[1].processSample(channel, first.processSample(channel, sample))
+                                       : sections[3].processSample(channel, sections[2].processSample(channel, sample));
+        return sample + amount * (result - sample);
+    }
     const float one = first.processSample(channel, sample);
     const float two = sections[0].processSample(channel, sample);
     const float three = sections[1].processSample(channel, one);
