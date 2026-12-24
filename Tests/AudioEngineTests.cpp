@@ -483,6 +483,33 @@ private:
         expect(Presets::capture(processor).isEquivalentTo(saved));
         expect(file.getFile().replaceWithText("<PedalRackPreset version=\"2\"><Fuzz drive=\"1\"/></PedalRackPreset>"));
         expect(!Presets::read(file.getFile()).isValid());
+
+        beginTest("Rack preset files restore input, gate and master output while older files leave them alone");
+        constexpr std::array ids { "inputGain", "gateEnabled", "gateThreshold", "gateAttack",
+                                   "gateRelease", "gateHysteresis", "outputGain" };
+        constexpr std::array values { 4.5f, 1.f, -48.f, 3.25f, 230.f, 9.f, -7.5f };
+        const auto before = Presets::capture(processor);
+        auto legacy = before.createCopy();
+        for (size_t i = 0; i < ids.size(); ++i)
+        {
+            auto* p = processor.parameters.getParameter(ids[i]);
+            p->setValueNotifyingHost(p->convertTo0to1(values[i]));
+            legacy.removeProperty(ids[i], nullptr);
+        }
+        expect(Presets::write(file.getFile(), Presets::capture(processor)).wasOk());
+        expect(Presets::recall(processor, before).wasOk());
+        for (auto id : ids)
+            expectWithinAbsoluteError(processor.parameters.getRawParameterValue(id)->load(),
+                                      static_cast<float>(before[id]), 0.01f);
+        expect(Presets::recall(processor, Presets::read(file.getFile())).wasOk());
+        for (size_t i = 0; i < ids.size(); ++i)
+            expectWithinAbsoluteError(processor.parameters.getRawParameterValue(ids[i])->load(), values[i], 0.01f);
+        const auto restored = Presets::capture(processor);
+        expect(Presets::recall(processor, legacy).wasOk());
+        expect(Presets::capture(processor).isEquivalentTo(restored));
+        legacy.setProperty("outputGain", 99, nullptr);
+        expect(Presets::recall(processor, legacy).failed());
+        expect(Presets::capture(processor).isEquivalentTo(restored));
     }
 
     void tuning()

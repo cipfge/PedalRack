@@ -8,9 +8,19 @@ using namespace juce;
 
 namespace
 {
-// Only chain routing belongs to a rack preset. Leave interface and tuner settings alone.
-constexpr std::array routing { "monoInput", "gainA", "panA", "muteA", "bypassA",
-                               "gainB", "panB", "muteB", "bypassB" };
+// Older rack presets contain routing only. Calibration and tuner pitch remain global.
+struct RackParameter
+{
+    const char* id;
+    bool optional = false;
+};
+
+constexpr RackParameter rackParameters[] {
+    { "monoInput" }, { "gainA" }, { "panA" }, { "muteA" }, { "bypassA" },
+    { "gainB" }, { "panB" }, { "muteB" }, { "bypassB" },
+    { "inputGain", true }, { "gateEnabled", true }, { "gateThreshold", true },
+    { "gateAttack", true }, { "gateRelease", true }, { "gateHysteresis", true }, { "outputGain", true }
+};
 
 bool validNumbers(const ValueTree& data)
 {
@@ -36,8 +46,8 @@ ValueTree capture(PluginProcessor& processor)
     ValueTree result("RackPreset");
     result.appendChild(processor.rack.save(), nullptr);
     result.appendChild(processor.rackB.save(), nullptr);
-    for (auto id : routing)
-        result.setProperty(id, processor.parameters.getRawParameterValue(id)->load(), nullptr);
+    for (auto param : rackParameters)
+        result.setProperty(param.id, processor.parameters.getRawParameterValue(param.id)->load(), nullptr);
     return result;
 }
 
@@ -60,8 +70,10 @@ Result PreparedRack::prepare(PluginProcessor& processor, const ValueTree& preset
                 return Result::fail("Missing file\n" + path);
         }
     }
-    for (auto id : routing)
+    for (auto [id, optional] : rackParameters)
     {
+        if (optional && !preset.hasProperty(id))
+            continue;
         const auto value = static_cast<float>(preset[id]);
         const auto& range = processor.parameters.getParameter(id)->getNormalisableRange();
         if (!preset.hasProperty(id) || !std::isfinite(value) || value < range.start || value > range.end)
@@ -79,10 +91,15 @@ Result PreparedRack::commit(PluginProcessor& processor)
 {
     if (!settings.isValid() || !Rack::installPair(processor.rack, a, processor.rackB, b))
         return Result::fail("Audio configuration changed during loading. Please reload the preset.");
-    for (auto id : routing)
+    for (auto param : rackParameters)
     {
+        const auto id = param.id;
+        if (!settings.hasProperty(id))
+            continue;
         auto* parameter = processor.parameters.getParameter(id);
-        parameter->setValueNotifyingHost(parameter->convertTo0to1(static_cast<float>(settings[id])));
+        const auto target = parameter->convertTo0to1(static_cast<float>(settings[id]));
+        if (parameter->getValue() != target)
+            parameter->setValueNotifyingHost(target);
     }
     processor.engine.endPreset();
     settings = {};
