@@ -80,7 +80,7 @@ void TunerPanel::paint(Graphics& g)
     const bool tuned = valid && std::abs(cents) <= 2;
     const auto ink = tuned ? Colour(0xff70eda8) : look.accent();
     constexpr std::array names { "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B" };
-    const String name = valid ? String(names[static_cast<size_t>(note % 12)]) + String(note / 12 - 1) : "--";
+    const String name = valid ? String(names[static_cast<size_t>(note % 12)]) : "--";
     // A rotating trail follows the pitch error and locks into a solid ring in tune.
     constexpr int segments = 60;
     for (int i = 0; i < segments; ++i)
