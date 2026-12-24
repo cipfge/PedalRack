@@ -432,6 +432,25 @@ private:
             expect(row.key == key && row.bypass && row.type == type);
         }
 
+        beginTest("Rack registration preserves persisted names and rejects unknown blocks");
+        const auto chain = rack.save();
+        constexpr std::array names { "NAM", "IR", "Compressor", "Overdrive", "Distortion", "Fuzz",
+                                     "GraphicEQ", "Chorus", "Phaser", "Flanger", "AnalogDelay", "Reverb" };
+        expectEquals(chain.getNumChildren(), static_cast<int>(names.size()));
+        for (size_t i = 0; i < names.size(); ++i)
+            expect(chain.getChild(static_cast<int>(i)).hasType(names[i]));
+        expect(Rack::validState(chain));
+        auto invalidChain = chain.createCopy();
+        juce::ValueTree unknown("UnknownEffect");
+        unknown.setProperty("id", "unknown", nullptr);
+        invalidChain.removeChild(0, nullptr);
+        invalidChain.addChild(unknown, 0, nullptr);
+        expect(!rack.restore(invalidChain));
+        expect(rack.save().isEquivalentTo(chain));
+        invalidChain = chain.createCopy();
+        invalidChain.getChild(2).setProperty("path", file.getFile().getFullPathName(), nullptr);
+        expect(!Rack::validState(invalidChain));
+
         beginTest("Rack preset files restore both lanes and routing without changing A4");
         const auto second = processor.rackB.add(Type::delay);
         processor.rackB.items().front().delay->timeMs = 415;

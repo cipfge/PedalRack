@@ -20,6 +20,7 @@ class Rack
 {
 public:
     enum class Type { nam, ir, overdrive, distortion, compressor, eq, reverb, fuzz, chorus, phaser, flanger, delay };
+    static constexpr bool isPedalType(Type type) { return type != Type::nam && type != Type::ir; }
     using Key = juce::String;
     struct Item
     {
@@ -38,7 +39,7 @@ public:
         std::shared_ptr<ChorusControls> chorus;
         std::shared_ptr<PhaserControls> phaser;
         std::shared_ptr<FlangerControls> flanger;
-        bool isPedal() const { return pedal || compressor || eq || reverb || chorus || phaser || flanger || delay; }
+        bool isPedal() const { return isPedalType(type); }
     };
 
     explicit Rack(AudioEngine&, NamCalibration = {}, bool secondLane = false);

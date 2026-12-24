@@ -1,28 +1,59 @@
 #include "Rack.h"
+#include <stdexcept>
+#include <type_traits>
 #include "../DSP/DistortionBlock.h"
 #include "../DSP/OverdriveBlock.h"
 
 namespace
 {
-const char* nodeName(Rack::Type type)
+using Type = Rack::Type;
+using Item = Rack::Item;
+
+template <typename Block, auto member>
+SignalChain::Entry createBlock(Item& item)
 {
-    switch (type)
-    {
-        case Rack::Type::nam: return "NAM";
-        case Rack::Type::ir: return "IR";
-        case Rack::Type::overdrive: return "Overdrive";
-        case Rack::Type::reverb: return "Reverb";
-        case Rack::Type::fuzz: return "Fuzz";
-        case Rack::Type::chorus: return "Chorus";
-        case Rack::Type::phaser: return "Phaser";
-        case Rack::Type::flanger: return "Flanger";
-        case Rack::Type::delay: return "AnalogDelay";
-        case Rack::Type::eq: return "GraphicEQ";
-        case Rack::Type::compressor: return "Compressor";
-        case Rack::Type::distortion: return "Distortion";
-    }
-    jassertfalse;
-    return "NAM";
+    auto block = std::make_unique<Block>();
+    item.*member = block->controls;
+    return { block->getInstanceId(), std::move(block) };
+}
+
+struct Registration
+{
+    Type type;
+    const char* name;
+    SignalChain::Entry (*create)(Item&);
+};
+
+// Names are persisted in host sessions and user presets. NAM needs a file before construction.
+constexpr Registration blocks[] {
+    { Type::nam, "NAM", nullptr },
+    { Type::ir, "IR", createBlock<IRBlock, &Item::ir> },
+    { Type::overdrive, "Overdrive", createBlock<OverdriveBlock, &Item::pedal> },
+    { Type::distortion, "Distortion", createBlock<DistortionBlock, &Item::pedal> },
+    { Type::compressor, "Compressor", createBlock<CompressorBlock, &Item::compressor> },
+    { Type::eq, "GraphicEQ", createBlock<GraphicEQBlock, &Item::eq> },
+    { Type::reverb, "Reverb", createBlock<ReverbBlock, &Item::reverb> },
+    { Type::fuzz, "Fuzz", createBlock<FuzzBlock, &Item::pedal> },
+    { Type::chorus, "Chorus", createBlock<ChorusBlock, &Item::chorus> },
+    { Type::phaser, "Phaser", createBlock<PhaserBlock, &Item::phaser> },
+    { Type::flanger, "Flanger", createBlock<FlangerBlock, &Item::flanger> },
+    { Type::delay, "AnalogDelay", createBlock<AnalogDelayBlock, &Item::delay> }
+};
+
+const Registration* lookup(const juce::ValueTree& node)
+{
+    for (const auto& block : blocks)
+        if (node.hasType(block.name))
+            return &block;
+    return nullptr;
+}
+
+const char* nodeName(Type type)
+{
+    for (const auto& block : blocks)
+        if (block.type == type)
+            return block.name;
+    throw std::invalid_argument("Unknown rack block type");
 }
 }
 
@@ -322,59 +353,112 @@ void Rack::attachModel(Slot& slot, std::unique_ptr<NamBlock> model)
 }
 
 
+namespace
+{
+enum class Missing { keep, zero };
+
+template <typename Field>
+void pedalFields(const Item& item, Field field)
+{
+    if (item.phaser)
+        field("speed", item.phaser->speed);
+    else if (item.flanger)
+    {
+        field("manual", item.flanger->manual);
+        field("width", item.flanger->width);
+        field("speed", item.flanger->speed);
+        field("regen", item.flanger->regen);
+    }
+    else if (item.chorus)
+    {
+        field("rate", item.chorus->rate);
+        field("depth", item.chorus->depth);
+    }
+    else if (item.reverb)
+    {
+        field("mode", item.reverb->mode, 0, 7);
+        field("level", item.reverb->level);
+        field("tone", item.reverb->tone);
+        field("time", item.reverb->time);
+    }
+    else if (item.delay)
+    {
+        field("regen", item.delay->regen);
+        field("mix", item.delay->mix);
+        field("timeMs", item.delay->timeMs, 20, 600);
+        field("mod", item.delay->mod);
+    }
+    else if (item.eq)
+    {
+        for (size_t i = 0; i < EQControls::keys.size(); ++i)
+            field(EQControls::keys[i], item.eq->db[i], -15, 15, Missing::zero);
+    }
+    else if (item.compressor)
+    {
+        field("sensitivity", item.compressor->sensitivity, 0, 10, Missing::keep, "sustain");
+        field("level", item.compressor->levelDb, -60, 12, Missing::zero);
+    }
+    else if (item.pedal)
+    {
+        if (item.type == Type::fuzz)
+            field("buffered", item.pedal->buffered);
+        field("drive", item.pedal->drive, 0, 100);
+        if (item.type == Type::overdrive)
+            field("tone", item.pedal->tone, 0, 100);
+        field("level", item.pedal->levelDb, -60, 12, Missing::zero);
+    }
+}
+
+float bounded(const juce::ValueTree& node, const char* key, float low, float high)
+{
+    const float value = static_cast<float>(node[key]);
+    return std::clamp(std::isfinite(value) ? value : 0.0f, low, high);
+}
+
+void applySettings(Item& item, const juce::ValueTree& node)
+{
+    if (item.isPedal())
+    {
+        pedalFields(item, [&]<typename T>(const char* key, std::atomic<T>& control,
+                                          float low = 0, float high = 10,
+                                          Missing missing = Missing::keep, const char* legacy = nullptr)
+        {
+            if constexpr (std::is_same_v<T, bool>)
+                control = static_cast<bool>(node[key]);
+            else
+            {
+                if (legacy && !node.hasProperty(key))
+                    key = legacy;
+                if (missing == Missing::zero || node.hasProperty(key))
+                    control = static_cast<T>(bounded(node, key, low, high));
+            }
+        });
+    }
+    else if (item.ir)
+    {
+        item.ir->gainDb = bounded(node, "gain", -60, 24);
+        const auto low = bounded(node, "low", 0, 1000);
+        const auto high = bounded(node, "high", 0, 20000);
+        item.ir->lowCut = low >= 20 ? low : 0;
+        item.ir->highCut = high >= 1000 ? high : 0;
+        item.ir->normalise(static_cast<bool>(node["normalize"]));
+    }
+    else
+        item.lite = static_cast<bool>(node["lite"]);
+}
+} // namespace
+
 juce::ValueTree Rack::encode(const Slot& slot)
 {
     const auto& item = slot.item;
     juce::ValueTree node(nodeName(item.type));
     node.setProperty("id", item.key, nullptr);
     node.setProperty("bypass", item.bypass, nullptr);
-    if (item.phaser)
-        node.setProperty("speed", item.phaser->speed.load(), nullptr);
-    else if (item.flanger)
-    {
-        node.setProperty("manual", item.flanger->manual.load(), nullptr);
-        node.setProperty("width", item.flanger->width.load(), nullptr);
-        node.setProperty("speed", item.flanger->speed.load(), nullptr);
-        node.setProperty("regen", item.flanger->regen.load(), nullptr);
-    }
-    else if (item.chorus)
-    {
-        node.setProperty("rate", item.chorus->rate.load(), nullptr);
-        node.setProperty("depth", item.chorus->depth.load(), nullptr);
-    }
-    else if (item.reverb)
-    {
-        node.setProperty("mode", item.reverb->mode.load(), nullptr);
-        node.setProperty("level", item.reverb->level.load(), nullptr);
-        node.setProperty("tone", item.reverb->tone.load(), nullptr);
-        node.setProperty("time", item.reverb->time.load(), nullptr);
-    }
-    else if (item.delay)
-    {
-        node.setProperty("regen", item.delay->regen.load(), nullptr);
-        node.setProperty("mix", item.delay->mix.load(), nullptr);
-        node.setProperty("timeMs", item.delay->timeMs.load(), nullptr);
-        node.setProperty("mod", item.delay->mod.load(), nullptr);
-    }
-    else if (item.eq)
-    {
-        for (size_t i = 0; i < EQControls::keys.size(); ++i)
-            node.setProperty(EQControls::keys[i], item.eq->db[i].load(), nullptr);
-    }
-    else if (item.compressor)
-    {
-        node.setProperty("sensitivity", item.compressor->sensitivity.load(), nullptr);
-        node.setProperty("level", item.compressor->levelDb.load(), nullptr);
-    }
-    else if (item.pedal)
-    {
-        if (item.type == Type::fuzz)
-            node.setProperty("buffered", item.pedal->buffered.load(), nullptr);
-        node.setProperty("drive", item.pedal->drive.load(), nullptr);
-        if (item.type == Type::overdrive)
-            node.setProperty("tone", item.pedal->tone.load(), nullptr);
-        node.setProperty("level", item.pedal->levelDb.load(), nullptr);
-    }
+    if (item.isPedal())
+        pedalFields(item, [&](const char* key, const auto& control, auto...)
+        {
+            node.setProperty(key, control.load(), nullptr);
+        });
     else if (item.ir)
     {
         const auto state = item.ir->snapshot();
@@ -391,79 +475,6 @@ juce::ValueTree Rack::encode(const Slot& slot)
     }
     return node;
 }
-
-namespace
-{
-void applySettings(Rack::Item& item, const juce::ValueTree& node)
-{
-    const auto bounded = [&](const char* property, float low, float high)
-    {
-        const float value = static_cast<float>(node[property]);
-        return std::isfinite(value) ? std::clamp(value, low, high) : 0.0f;
-    };
-    if (node.hasType("Phaser"))
-    {
-        if (node.hasProperty("speed")) item.phaser->speed = bounded("speed", 0, 10);
-    }
-    else if (node.hasType("Flanger"))
-    {
-        if (node.hasProperty("manual")) item.flanger->manual = bounded("manual", 0, 10);
-        if (node.hasProperty("width")) item.flanger->width = bounded("width", 0, 10);
-        if (node.hasProperty("speed")) item.flanger->speed = bounded("speed", 0, 10);
-        if (node.hasProperty("regen")) item.flanger->regen = bounded("regen", 0, 10);
-    }
-    else if (node.hasType("Chorus"))
-    {
-        if (node.hasProperty("rate")) item.chorus->rate = bounded("rate", 0, 10);
-        if (node.hasProperty("depth")) item.chorus->depth = bounded("depth", 0, 10);
-    }
-    else if (node.hasType("Reverb"))
-    {
-        if (node.hasProperty("mode")) item.reverb->mode = static_cast<int>(bounded("mode", 0, 7));
-        if (node.hasProperty("level")) item.reverb->level = bounded("level", 0, 10);
-        if (node.hasProperty("tone")) item.reverb->tone = bounded("tone", 0, 10);
-        if (node.hasProperty("time")) item.reverb->time = bounded("time", 0, 10);
-    }
-    else if (node.hasType("AnalogDelay"))
-    {
-        if (node.hasProperty("regen")) item.delay->regen = bounded("regen", 0, 10);
-        if (node.hasProperty("mix")) item.delay->mix = bounded("mix", 0, 10);
-        if (node.hasProperty("timeMs")) item.delay->timeMs = std::max(20.0f, bounded("timeMs", 20, 600));
-        item.delay->mod = static_cast<bool>(node["mod"]);
-    }
-    else if (node.hasType("GraphicEQ"))
-    {
-        for (size_t i = 0; i < EQControls::keys.size(); ++i)
-            item.eq->db[i] = bounded(EQControls::keys[i], -15, 15);
-    }
-    else if (node.hasType("Compressor"))
-    {
-        const auto key = node.hasProperty("sensitivity") ? "sensitivity" : "sustain";
-        if (node.hasProperty(key)) item.compressor->sensitivity = bounded(key, 0, 10);
-        item.compressor->levelDb = bounded("level", -60, 12);
-    }
-    else if (node.hasType("Fuzz") || node.hasType("Overdrive") || node.hasType("Distortion"))
-    {
-        if (node.hasProperty("drive")) item.pedal->drive = bounded("drive", 0, 100);
-        if (item.type == Rack::Type::fuzz)
-            item.pedal->buffered = static_cast<bool>(node["buffered"]);
-        if (item.type == Rack::Type::overdrive && node.hasProperty("tone"))
-            item.pedal->tone = bounded("tone", 0, 100);
-        item.pedal->levelDb = bounded("level", -60, 12);
-    }
-    else if (node.hasType("NAM"))
-        item.lite = static_cast<bool>(node["lite"]);
-    else if (item.ir)
-    {
-        item.ir->gainDb = bounded("gain", -60, 24);
-        const auto low = bounded("low", 0, 1000);
-        const auto high = bounded("high", 0, 20000);
-        item.ir->lowCut = low >= 20 ? low : 0;
-        item.ir->highCut = high >= 1000 ? high : 0;
-        item.ir->normalise(static_cast<bool>(node["normalize"]));
-    }
-}
-} // namespace
 
 juce::ValueTree Rack::pedalPreset(const Key& key)
 {
@@ -497,85 +508,12 @@ Rack::Slot Rack::decode(const juce::ValueTree& node)
     const auto path = node["path"].toString();
     if (path.isNotEmpty())
         item.file = juce::File(path);
-    if (node.hasType("Phaser"))
-    {
-        item.type = Type::phaser;
-        auto block = std::make_unique<PhaserBlock>();
-        item.phaser = block->controls;
-        slot.entry = { block->getInstanceId(), std::move(block) };
-    }
-    else if (node.hasType("Flanger"))
-    {
-        item.type = Type::flanger;
-        auto block = std::make_unique<FlangerBlock>();
-        item.flanger = block->controls;
-        slot.entry = { block->getInstanceId(), std::move(block) };
-    }
-    else if (node.hasType("Chorus"))
-    {
-        item.type = Type::chorus;
-        auto block = std::make_unique<ChorusBlock>();
-        item.chorus = block->controls;
-        slot.entry = { block->getInstanceId(), std::move(block) };
-    }
-    else if (node.hasType("Reverb"))
-    {
-        item.type = Type::reverb;
-        auto block = std::make_unique<ReverbBlock>();
-        item.reverb = block->controls;
-        slot.entry = { block->getInstanceId(), std::move(block) };
-    }
-    else if (node.hasType("AnalogDelay"))
-    {
-        item.type = Type::delay;
-        auto block = std::make_unique<AnalogDelayBlock>();
-        item.delay = block->controls;
-        slot.entry = { block->getInstanceId(), std::move(block) };
-    }
-    else if (node.hasType("GraphicEQ"))
-    {
-        item.type = Type::eq;
-        auto block = std::make_unique<GraphicEQBlock>();
-        item.eq = block->controls;
-        slot.entry = { block->getInstanceId(), std::move(block) };
-    }
-    else if (node.hasType("Compressor"))
-    {
-        item.type = Type::compressor;
-        auto block = std::make_unique<CompressorBlock>();
-        item.compressor = block->controls;
-        slot.entry = { block->getInstanceId(), std::move(block) };
-    }
-    else if (node.hasType("Fuzz") || node.hasType("Overdrive") || node.hasType("Distortion"))
-    {
-        std::unique_ptr<DriveBlock> block;
-        if (node.hasType("Fuzz"))
-        {
-            item.type = Type::fuzz;
-            block = std::make_unique<FuzzBlock>();
-        }
-        else if (node.hasType("Distortion"))
-        {
-            item.type = Type::distortion;
-            block = std::make_unique<DistortionBlock>();
-        }
-        else
-        {
-            item.type = Type::overdrive;
-            block = std::make_unique<OverdriveBlock>();
-        }
-        item.pedal = block->controls;
-        slot.entry = { block->getInstanceId(), std::move(block) };
-    }
-    else if (node.hasType("NAM"))
-        item.type = Type::nam;
-    else
-    {
-        item.type = Type::ir;
-        auto block = std::make_unique<IRBlock>();
-        item.ir = block->controls;
-        slot.entry = { block->getInstanceId(), std::move(block) };
-    }
+    const auto* registration = lookup(node);
+    if (!registration)
+        throw std::invalid_argument("Unknown rack block name");
+    item.type = registration->type;
+    if (registration->create)
+        slot.entry = registration->create(item);
     applySettings(item, node);
     if (item.ir && item.file != juce::File())
         item.ir->load(item.file);
@@ -600,12 +538,9 @@ bool Rack::validState(const juce::ValueTree& tree)
     {
         const auto key = node["id"].toString();
         const auto path = node["path"].toString();
-        const bool pedal = node.hasType("Flanger") || node.hasType("Phaser")
-                        || node.hasType("Chorus") || node.hasType("Fuzz") || node.hasType("Reverb")
-                        || node.hasType("AnalogDelay") || node.hasType("GraphicEQ")
-                        || node.hasType("Compressor") || node.hasType("Overdrive") || node.hasType("Distortion");
-        if ((!pedal && !node.hasType("NAM") && !node.hasType("IR")) || key.isEmpty()
-            || (pedal && path.isNotEmpty())
+        const auto* registration = lookup(node);
+        if (!registration || key.isEmpty()
+            || (isPedalType(registration->type) && path.isNotEmpty())
             || (path.isNotEmpty() && !juce::File::isAbsolutePath(path))
             || keys.contains(key))
             return false;
