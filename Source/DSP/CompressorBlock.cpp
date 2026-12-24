@@ -49,7 +49,16 @@ void CompressorBlock::process(Audio audio) noexcept
         const float rate = error > 0 ? attackRate / (1.0f + depth) : releaseRate;
         reduction = std::clamp(reduction + rate * error, 0.0f, 36.0f);
 
-        const float multiplier = std::lerp(1.0f, gain * level.getNextValue(), mix.getNextValue());
+        // Round off attack overshoot before output trim. Share the correction
+        // across channels and leave the detector and zero-sensitivity path alone.
+        float wetGain = gain;
+        if (rectified > 0.8f && gain > 1.0f)
+        {
+            const float excessPeak = rectified - 0.8f;
+            const float limited = 0.8f + excessPeak / (1.0f + 5.0f * excessPeak);
+            wetGain = std::max(1.0f, gain * limited / rectified);
+        }
+        const float multiplier = std::lerp(1.0f, wetGain * level.getNextValue(), mix.getNextValue());
         for (size_t ch = 0; ch < audio.getNumChannels(); ++ch)
             audio.getChannelPointer(ch)[n] *= multiplier;
     }

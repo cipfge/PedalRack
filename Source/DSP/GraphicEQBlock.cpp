@@ -19,11 +19,20 @@ void GraphicEQBlock::updateTargets() noexcept
 {
     const bool bypass = isBypassed();
     level.setTargetValue(bypass ? 1.0f : juce::Decibels::decibelsToGain(controls->db.back().load()));
+    std::array<float, EQControls::frequencies.size()> gains {};
+    if (!bypass)
+        for (size_t i = 0; i < gains.size(); ++i)
+            gains[i] = controls->db[i].load();
     for (size_t i = 0; i < filters.size(); ++i)
     {
-        // Q = sqrt(2) approximates an octave-wide bell.
-        const double a = bypass ? 1.0 : juce::Decibels::decibelsToGain(controls->db[i].load() * 0.5);
-        filters[i].damping.setTargetValue(1.0 / (std::sqrt(2.0) * a));
+        // Narrow overlapping boosts above +6 dB. Preserve isolated bells,
+        // cuts and the centre gain of each individual filter.
+        const float neighbour = std::max(i > 0 ? gains[i - 1] : 0.f,
+                                         i + 1 < gains.size() ? gains[i + 1] : 0.f);
+        const double overlap = std::max(0.f, std::min(gains[i], neighbour) - 6.f) / 9.0;
+        const double q = std::sqrt(2.0) + 1.6 * overlap;
+        const double a = juce::Decibels::decibelsToGain(gains[i] * 0.5);
+        filters[i].damping.setTargetValue(1.0 / (q * a));
         filters[i].amount.setTargetValue(a * a - 1.0);
     }
 }

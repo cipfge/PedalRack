@@ -7,7 +7,26 @@ cmake --build --preset release --target PedalRackTests
 .\Build\Release\PedalRackTests.exe --quality > Build/quality.txt
 ```
 
-The test processes isolated blocks at 48 kHz, stereo, 128 frames per callback. It checks for non-finite output and reports measurements for comparison. The numbers below are a Release baseline, without pass/fail thresholds for voicing. All levels are digital. Hardware matching, guitar pickup impedance, perceived loudness and listening tests remain open.
+The test processes isolated blocks at 48 kHz, stereo, 128 frames per callback. CTest runs it as DSPQuality. It checks for non-finite output, drive compensation, compressor overshoot, stacked EQ gain, interpolation loss, reverb decay and stereo balance. All levels are digital. Hardware matching, guitar pickup impedance, perceived loudness and listening tests remain open.
+
+## Release measurements after tuning
+
+| Probe | Baseline | Updated |
+| --- | ---: | ---: |
+| Distortion RMS gain at drive 50, -12 dBFS peak, 440 Hz | -8.29 dB | -2.29 dB |
+| Compressor onset at -6 dBFS peak, 440 Hz | +1.43 dBFS | -0.62 dBFS |
+| 800 Hz gain with all seven EQ bands at +15 | +23.54 dB | +17.46 dB |
+| Flanger half-sample loss at 8 kHz | 1.25 dB | 0.23 dB |
+| Flanger half-sample loss at 16 kHz | 6.02 dB | 3.25 dB |
+| Room RT60 | 0.63 s | 0.74 s |
+| Hall RT60 | 1.78 s | 2.10 s |
+| Plate RT60 | 1.26 s | 1.48 s |
+
+Existing presets retain their stored controls. Distortion plays 6 dB louder at the same non-muted output setting. Reduce its output by 6 dB to match the previous level where the control range allows. The compressor rounds peaks from makeup gain before output trim and retains 5 ms attack and 1 s release. Input overload, positive trim and stacked EQ boosts can still exceed full scale. Adjacent boosts above +6 dB narrow the overlapping EQ bells. Isolated bands retain their original response.
+
+Room and Plate use longer delay lines. Their strongest local FFT peaks in the window described below fell to 13.83 and 12.38 dB respectively. All three measured modes stayed within 0.05 dB of stereo energy balance. The decay correction was calibrated at default settings. Tone, time and sample rate affect the result.
+
+## Original baseline at 13b45cd
 
 ## Drive pedals
 

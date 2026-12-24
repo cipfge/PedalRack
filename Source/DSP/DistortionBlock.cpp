@@ -42,7 +42,8 @@ void DistortionBlock::updateTargets() noexcept
     const auto resistance = 4700.0f + 1.0e6f * (std::pow(100.0f, 1.0f - rotation) - 1.0f) / 99.0f;
     gain.setTargetValue(1.0e6f / resistance);
     filterCoeff.setTargetValue(1.0f - std::exp(-radians / (juce::MathConstants<float>::twoPi * resistance * 47e-9f)));
-    level.setTargetValue(db <= -60 ? 0.0f : juce::Decibels::decibelsToGain(db - 12.0f));
+    // Match the overdrive's RMS level near a -12 dBFS input at mid drive.
+    level.setTargetValue(db <= -60 ? 0.0f : juce::Decibels::decibelsToGain(db - 6.0f));
 }
 
 void DistortionBlock::processWet(Audio high) noexcept

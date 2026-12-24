@@ -52,12 +52,19 @@ void FlangerBlock::process(Audio audio) noexcept
         if (read < 0)
             read += size;
         const int previous = read == 0 ? size - 1 : read - 1;
+        const int older = previous == 0 ? size - 1 : previous - 1;
+        const int newer = read + 1 == size ? 0 : read + 1;
+        // Four-point Lagrange interpolation around the fractional delay.
+        const float curve = fraction * (1 - fraction) / 6;
         const float feedback = regen.getNextValue();
         for (size_t ch = 0; ch < audio.getNumChannels(); ++ch)
         {
             auto& x = audio.getChannelPointer(ch)[n];
             auto* line = memory.getWritePointer(static_cast<int>(ch));
-            const float tap = std::lerp(line[read], line[previous], fraction);
+            const float a = line[read], b = line[previous];
+            const float tap = std::lerp(a, b, fraction)
+                + curve * ((2 - fraction) * (2 * a - line[newer] - b)
+                         + (1 + fraction) * (2 * b - a - line[older]));
             low[ch] += cutoff * (tap - low[ch]);
             line[cursor] = std::tanh(x + feedback * low[ch]);
             x += amount * (0.5f * low[ch] - 0.35f * x);

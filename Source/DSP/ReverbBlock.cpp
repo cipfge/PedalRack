@@ -2,13 +2,22 @@
 
 namespace
 {
+
 using Mode = ReverbControls;
 constexpr std::array maxDecay { 2.0, 7.5, 5.0, 3.8, 8.0, 6.0, 10.0, 5.0 };
 double seconds(int mode, float time) noexcept
 {
     return 0.25 + maxDecay[static_cast<size_t>(mode)] * time * time * 0.01;
 }
+
+double feedbackSeconds(int mode, float time) noexcept
+{
+    // Compensate for the additional broadband decay from the damping filters.
+    const double scale = mode == Mode::room || mode == Mode::hall || mode == Mode::plate ? 1.18 : 1.0;
+    return scale * seconds(mode, time);
 }
+
+} // namespace
 
 void ReverbBlock::prepare(const Spec& spec)
 {
@@ -39,7 +48,7 @@ void ReverbBlock::targets(bool force) noexcept
     if (force || time != lastTime)
     {
         lastTime = time;
-        const double rt60 = seconds(mode, time);
+        const double rt60 = feedbackSeconds(mode, time);
         for (auto& line : lines)
             line.decay.setTargetValue(static_cast<float>(std::pow(0.001, line.length / (rate * rt60))));
     }
@@ -53,7 +62,7 @@ void ReverbBlock::startMode(int next) noexcept
     phase = 0;
     dispersion = {};
     constexpr std::array lengths { 23.3, 26.9, 29.7, 32.9, 36.7, 39.1, 42.7, 47.3 };
-    constexpr std::array scale { 0.43, 1.25, 0.65, 0.83, 1.1, 1.0, 1.2, 0.95 };
+    constexpr std::array scale { 0.55, 1.25, 0.78, 0.83, 1.1, 1.0, 1.2, 0.95 };
     for (size_t i = 0; i < lines.size(); ++i)
     {
         auto& line = lines[i];
@@ -180,7 +189,7 @@ void ReverbBlock::process(Audio audio) noexcept
 double ReverbBlock::tailSeconds() const noexcept
 {
     const int type = controls->mode.load();
-    return isBypassed() ? 0 : seconds(type, controls->time.load()) + (type == Mode::delay ? 2.6 : 0.15);
+    return isBypassed() ? 0 : feedbackSeconds(type, controls->time.load()) + (type == Mode::delay ? 2.6 : 0.15);
 }
 
 std::unique_ptr<ProcessingBlock> ReverbBlock::duplicate() const

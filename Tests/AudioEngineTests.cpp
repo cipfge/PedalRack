@@ -369,7 +369,10 @@ private:
             impulse.clear();
             impulse.setSample(0, 0, 1);
             block.process(ProcessingBlock::Audio(impulse));
-            expect(impulse.getMagnitude(0, 1, 613) == 0 && impulse.getSample(0, 614) > 0.1f);
+            // The four-point interpolation kernel for 614.4 samples starts at 613.
+            expect(impulse.getMagnitude(0, 1, 612) == 0 && impulse.getSample(0, 614) > 0.1f);
+            expectWithinAbsoluteError(impulse.getSample(0, 613),
+                -0.064f * 0.5f * std::tanh(1.f) * (1.f - std::exp(-0.3f * juce::MathConstants<float>::pi)), 0.00001f);
         }
 
         beginTest("Independent modulation settings survive duplication and recall");

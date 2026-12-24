@@ -10,6 +10,12 @@ using Buffer = juce::AudioBuffer<float>;
 constexpr int rate = 48000;
 constexpr double tau = juce::MathConstants<double>::twoPi;
 
+void check(bool condition, const char* message)
+{
+    if (!condition)
+        throw std::runtime_error(message);
+}
+
 double db(double amplitude)
 {
     return 20 * std::log10(std::max(amplitude, 1e-10));
@@ -69,8 +75,11 @@ void drives()
                     const double residual = std::max(0., power - dc * dc / length - fundamental);
                     if (fundamental <= 0)
                         throw std::runtime_error("Missing fundamental");
+                    const double gain = db(std::sqrt(2 * power / length) / peak);
+                    if (block == &distortion && drive == 50 && hz == 440 && level == -12)
+                        check(gain > -3 && gain < 0, "Distortion output compensation");
                     std::cout << block->getTypeId() << ',' << drive << ',' << hz << ',' << level << ','
-                              << db(std::sqrt(2 * power / length) / peak) << ','
+                              << gain << ','
                               << db(audio.getMagnitude(0, length, length)) << ','
                               << 100 * std::sqrt(residual / fundamental) << '\n';
                 }
@@ -97,6 +106,8 @@ void dynamics()
     {
         const double peak = std::pow(10., level / 20.);
         const auto audio = tone(comp, 440, peak);
+        if (level == -6)
+            check(audio.getMagnitude(0, 0, rate / 10) <= 1, "Compressor attack overshoot");
         std::cout << "Comp input peak dB, RMS gain dB, onset peak dB: " << level << ','
                   << db(audio.getRMSLevel(0, rate / 2, rate / 2) * std::sqrt(2.) / peak)
                   << ',' << db(audio.getMagnitude(0, 0, rate / 10)) << '\n';
@@ -108,7 +119,11 @@ void dynamics()
             eq.controls->db[static_cast<size_t>(3 - bands / 2 + i)] = 15;
         std::cout << "EQ +15 bands " << bands << " gains dB";
         for (int hz : EQControls::frequencies)
-            std::cout << ',' << db(tone(eq, hz, 0.01).getRMSLevel(0, rate / 2, rate / 2) * std::sqrt(2.) * 100);
+        {
+            const double bandGain = db(tone(eq, hz, 0.01).getRMSLevel(0, rate / 2, rate / 2) * std::sqrt(2.) * 100);
+            check(bandGain < 18 && (hz != 800 || bandGain >= 14.99), "EQ stacked boost");
+            std::cout << ',' << bandGain;
+        }
         std::cout << '\n';
     }
 }
@@ -196,7 +211,10 @@ void modulation()
             return std::sqrt(power);
         };
         const double integer = wetAmplitude(108);
-        std::cout << "Flanger half-sample loss Hz,dB: " << hz << ',' << db(wetAmplitude(108.5) / integer) << '\n';
+        const double loss = db(wetAmplitude(108.5) / integer);
+        if (hz == 8000)
+            check(std::abs(loss) < 0.5, "Flanger interpolation loss");
+        std::cout << "Flanger half-sample loss Hz,dB: " << hz << ',' << loss << '\n';
     }
 }
 
@@ -281,9 +299,13 @@ void echoes()
         }
         if (count < 2 || l * r <= 0)
             throw std::runtime_error("Insufficient reverb tail");
+        const double decay = -60 * (count * xx - x * x) / (count * xy - x * y);
+        constexpr std::array nominal { 0.75, 2.125, 1.5 };
+        check(std::abs(decay / nominal[static_cast<size_t>(mode)] - 1) < 0.05, "Reverb decay");
+        check(std::abs(cross / std::sqrt(l * r)) < 0.1 && std::abs(db(l / r)) < 0.5, "Reverb stereo balance");
         std::cout << ReverbControls::names[static_cast<size_t>(mode)]
                   << " extrapolated RT60 s,correlation,L/R dB,local peak dB,Hz: "
-                  << -60 * (count * xx - x * x) / (count * xy - x * y) << ','
+                  << decay << ','
                   << cross / std::sqrt(l * r) << ',' << 0.5 * db(l / r) << ','
                   << prominence << ',' << bin * rate / static_cast<double>(size) << '\n';
     }
@@ -293,9 +315,17 @@ void echoes()
 int measureQuality()
 {
     juce::ScopedNoDenormals noDenormals;
-    drives();
-    dynamics();
-    modulation();
-    echoes();
+    try
+    {
+        drives();
+        dynamics();
+        modulation();
+        echoes();
+    }
+    catch (const std::exception& error)
+    {
+        std::cerr << error.what() << '\n';
+        return 1;
+    }
     return 0;
 }
