@@ -24,6 +24,8 @@ struct NamBlock::Model
             levels.input = static_cast<float>(probe->GetInputLevel());
         if (probe->HasOutputLevel() && std::isfinite(probe->GetOutputLevel()))
             levels.output = static_cast<float>(probe->GetOutputLevel());
+        if (probe->HasLoudness() && std::isfinite(probe->GetLoudness()))
+            levels.loudness = static_cast<float>(probe->GetLoudness());
         if (data.architecture == "SlimmableContainer")
         {
             const auto& models = data.config.at("submodels");
@@ -59,9 +61,10 @@ struct NamBlock::Render
     void updateGains(const NamCalibration& refs, const NamLevels& levels) noexcept
     {
         const bool on = refs.enabled && refs.input && refs.enabled->load() > 0.5f;
-        const float dbu = on ? refs.input->load() : 0.0f;
+        const float dbu = refs.input ? refs.input->load() : 0.0f;
         const auto in = on ? levels.inputTrim(dbu) : 0.0f;
-        const auto out = on ? levels.outputTrim(dbu) : 0.0f;
+        const auto mode = refs.mode ? refs.mode->load() : NamOutput::raw;
+        const auto out = levels.outputTrim(dbu, mode);
         inputGain.setTargetValue(juce::Decibels::decibelsToGain(in));
         outputGain.setTargetValue(juce::Decibels::decibelsToGain(out));
     }
@@ -88,7 +91,10 @@ double NamBlock::expectedRate() const noexcept { return model->rate; }
 
 std::unique_ptr<ProcessingBlock> NamBlock::duplicate() const
 {
-    return std::unique_ptr<ProcessingBlock>(new NamBlock(model, name, lite, calibration));
+    auto copy = calibration;
+    if (copy.mode)
+        copy.mode = std::make_shared<NamOutputControl>(copy.mode->load());
+    return std::unique_ptr<ProcessingBlock>(new NamBlock(model, name, lite, copy));
 }
 
 void NamBlock::prepare(const Spec& spec)

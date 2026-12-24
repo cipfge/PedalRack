@@ -137,6 +137,8 @@ Rack::Key Rack::add(Type type, bool front)
         return {};
     juce::ValueTree node(nodeName(type));
     node.setProperty("id", juce::Uuid().toString(), nullptr);
+    if (type == Type::nam)
+        node.setProperty("outputMode", static_cast<int>(NamOutput::raw), nullptr);
     if (type == Type::ir)
     {
         node.setProperty("low", IRControls::defaultLowCut, nullptr);
@@ -326,7 +328,8 @@ void Rack::loadNext(std::unique_lock<std::mutex>& lock, Slot& source)
     try
     {
         model = std::make_unique<NamBlock>(
-            std::filesystem::path(item.file.getFullPathName().toWideCharPointer()), item.lite, calibration);
+            std::filesystem::path(item.file.getFullPathName().toWideCharPointer()), item.lite,
+            NamCalibration { calibration.enabled, calibration.input, item.outputMode });
         model->setBypassed(item.bypass);
         model->prepare(config);
         if (model->status()->load() == NamBlock::Status::failed)
@@ -490,6 +493,7 @@ juce::ValueTree Rack::encode(const Slot& slot)
     {
         node.setProperty("path", item.file.getFullPathName(), nullptr);
         node.setProperty("lite", item.lite, nullptr);
+        node.setProperty("outputMode", static_cast<int>(item.outputMode->load()), nullptr);
     }
     return node;
 }
@@ -517,7 +521,7 @@ bool Rack::applyPedalPreset(const Key& key, const juce::ValueTree& node)
     return true;
 }
 
-Rack::Slot Rack::decode(const juce::ValueTree& node)
+Rack::Slot Rack::decode(const juce::ValueTree& node) const
 {
     Slot slot;
     auto& item = slot.item;
@@ -530,6 +534,12 @@ Rack::Slot Rack::decode(const juce::ValueTree& node)
     if (!registration)
         throw std::invalid_argument("Unknown rack block name");
     item.type = registration->type;
+    if (item.type == Type::nam)
+    {
+        const bool legacyCalibrated = calibration.enabled && calibration.enabled->load() > 0.5f;
+        const int mode = node.getProperty("outputMode", legacyCalibrated ? 1 : 0);
+        item.outputMode = std::make_shared<NamOutputControl>(static_cast<NamOutput>(mode));
+    }
     if (registration->create)
         slot.entry = registration->create(item);
     applySettings(item, node);
@@ -557,6 +567,12 @@ bool Rack::validState(const juce::ValueTree& tree)
         const auto key = node["id"].toString();
         const auto path = node["path"].toString();
         const auto* registration = lookup(node);
+        if (node.hasType("NAM") && node.hasProperty("outputMode"))
+        {
+            const auto mode = node["outputMode"].toString();
+            if (mode != "0" && mode != "1" && mode != "2")
+                return false;
+        }
         if (!registration || key.isEmpty()
             || (isPedalType(registration->type) && path.isNotEmpty())
             || (path.isNotEmpty() && !juce::File::isAbsolutePath(path))
@@ -611,7 +627,8 @@ juce::Result Rack::stage(const juce::ValueTree& tree, Staged& next) const
                     static_cast<IRBlock&>(*slot.entry.incoming).prime();
                 else
                     attachModel(slot, std::make_unique<NamBlock>(
-                        std::filesystem::path(item.file.getFullPathName().toWideCharPointer()), item.lite, calibration));
+                        std::filesystem::path(item.file.getFullPathName().toWideCharPointer()), item.lite,
+                        NamCalibration { calibration.enabled, calibration.input, item.outputMode }));
             }
             if (auto* block = slot.entry.incoming.get())
             {

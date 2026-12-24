@@ -1451,7 +1451,8 @@ private:
     {
         beginTest("NAM capture references, correction direction, bypass and resampling");
         std::atomic<float> enabled { 1 }, input { 14.3f };
-        NamBlock calibrated("lstm.nam", false, { &enabled, &input });
+        auto mode = std::make_shared<NamOutputControl>(NamOutput::calibrated);
+        NamBlock calibrated("lstm.nam", false, { &enabled, &input, mode });
         NamBlock raw("lstm.nam");
         const auto refs = calibrated.levels();
         expectWithinAbsoluteError(refs.input.value_or(0), 18.3f, 0.001f);
@@ -1477,6 +1478,10 @@ private:
             expectWithinAbsoluteError(levels.outputTrim(14.3f), mask & 2 ? -2.0f : 0.0f, 0.001f);
         }
         expect(refs.inputTrim(-30) == -24 && refs.outputTrim(-30) == 24);
+        expectWithinAbsoluteError(refs.loudness.value_or(0), -37.84069f, 0.001f);
+        expect(NamLevels{}.outputTrim(12, NamOutput::normalized) == 0);
+        expectWithinAbsoluteError(refs.outputTrim(12, NamOutput::normalized), 19.84069f, 0.001f);
+        expect(refs.outputTrim(12, NamOutput::raw) == 0);
         for (double rate : { 48000.0, 44100.0 })
         {
             calibrated.prepare({ rate, 128, 2 });
@@ -1502,6 +1507,60 @@ private:
             expect(a.getSample(0, 127) == 0.125f);
             calibrated.setBypassed(false);
         }
+
+        beginTest("NAM output modes change independently of input calibration");
+        enabled = 0;
+        calibrated.prepare({ 48000, 128, 2 });
+        raw.prepare({ 48000, 128, 2 });
+        for (auto selection : { NamOutput::calibrated, NamOutput::normalized, NamOutput::raw })
+        {
+            mode->store(selection);
+            Buffer a(2, 128), b(2, 128);
+            for (int i = 0; i < 10; ++i)
+            {
+                fill(a, 0.125f);
+                fill(b, 0.125f);
+                calibrated.process(ProcessingBlock::Audio(a));
+                raw.process(ProcessingBlock::Audio(b));
+            }
+            const auto trim = selection == NamOutput::raw ? 0.f : selection == NamOutput::calibrated ? -2.f : 19.84069f;
+            expectWithinAbsoluteError(a.getRMSLevel(0, 0, 128) / b.getRMSLevel(0, 0, 128),
+                                      juce::Decibels::decibelsToGain(trim), 0.001f);
+        }
+
+        beginTest("NAM output modes are independent per block and survive rack recall");
+        PluginProcessor processor;
+        auto& rack = processor.rack;
+        const auto key = rack.add(Rack::Type::nam);
+        auto control = rack.items().front().outputMode;
+        expect(control->load() == NamOutput::raw);
+        control->store(NamOutput::normalized);
+        rack.duplicate(key);
+        expect(rack.items().back().outputMode->load() == NamOutput::normalized);
+        control->store(NamOutput::calibrated);
+        auto* inputCalibration = processor.parameters.getParameter("namCalibration");
+        inputCalibration->setValueNotifyingHost(1);
+        juce::TemporaryFile presetFile(".prpreset");
+        expect(Presets::write(presetFile.getFile(), Presets::capture(processor)).wasOk());
+        const auto preset = Presets::read(presetFile.getFile());
+        control->store(NamOutput::raw);
+        inputCalibration->setValueNotifyingHost(0);
+        auto* reference = processor.parameters.getParameter("interfaceInput");
+        reference->setValueNotifyingHost(reference->convertTo0to1(16));
+        expect(Presets::recall(processor, preset).wasOk());
+        expect(inputCalibration->getValue() == 1);
+        expectWithinAbsoluteError(processor.parameters.getRawParameterValue("interfaceInput")->load(), 16.f, 0.001f);
+        expect(rack.items().front().outputMode->load() == NamOutput::calibrated);
+        expect(rack.items().back().outputMode->load() == NamOutput::normalized);
+        auto legacy = preset.createCopy();
+        legacy.removeProperty("namCalibration", nullptr);
+        for (auto node : legacy.getChild(0))
+            node.removeProperty("outputMode", nullptr);
+        expect(Presets::recall(processor, legacy).wasOk());
+        expect(rack.items().back().outputMode->load() == NamOutput::calibrated);
+        auto invalid = preset.createCopy();
+        invalid.getChild(0).getChild(0).setProperty("outputMode", 9, nullptr);
+        expect(Presets::recall(processor, invalid).failed());
     }
 
     void models()

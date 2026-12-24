@@ -22,7 +22,7 @@ static juce::AudioProcessorValueTreeState::ParameterLayout makeLayout()
     layout.add(std::make_unique<juce::AudioParameterBool>(
         juce::ParameterID { "monoInput", 1 }, "Mono Input (Left)", true));
     layout.add(std::make_unique<juce::AudioParameterBool>(
-        juce::ParameterID { "namCalibration", 1 }, "NAM Calibration", false));
+        juce::ParameterID { "namCalibration", 1 }, "NAM Input Calibration", false));
     add("interfaceInput", "Interface Input at 0 dBFS", -30, 36, 12, "dBu");
     const auto flag = [&](const char* id, const char* name)
     {
@@ -155,6 +155,12 @@ void PluginProcessor::setStateInformation(const void* data, int size)
     }
     if (!Rack::validState(a) || !Rack::validState(b))
         return;
+    // Older sessions used the input calibration switch for both trims.
+    const bool calibrated = static_cast<float>(state.getChildWithProperty("id", "namCalibration")["value"]) > 0.5f;
+    for (auto lane : { a, b })
+        for (auto node : lane)
+            if (node.hasType("NAM") && !node.hasProperty("outputMode"))
+                node.setProperty("outputMode", calibrated ? 1 : 0, nullptr);
     rackB.restore(b);
     rack.restore(a);
     if (lower.isValid())

@@ -30,6 +30,7 @@ public:
         bool bypass = false, lite = false, a2 = false, loading = false;
         juce::String status;
         NamLevels levels;
+        std::shared_ptr<NamOutputControl> outputMode;
         std::shared_ptr<IRControls> ir;
         std::shared_ptr<DriveControls> pedal;
         std::shared_ptr<CompressorControls> compressor;
@@ -89,7 +90,7 @@ private:
     uint64_t presetRevision = 0;
     Slot* find(const Key&);
     static juce::ValueTree encode(const Slot&);
-    static Slot decode(const juce::ValueTree&);
+    Slot decode(const juce::ValueTree&) const;
     void enqueue(Slot&);
     void publish();
     void work(std::stop_token);

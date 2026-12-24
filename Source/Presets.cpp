@@ -8,7 +8,7 @@ using namespace juce;
 
 namespace
 {
-// Older rack presets contain routing only. Calibration and tuner pitch remain global.
+// Older rack presets contain routing only. Interface dBu and tuner pitch remain global.
 struct RackParameter
 {
     const char* id;
@@ -19,7 +19,8 @@ constexpr RackParameter rackParameters[] {
     { "monoInput" }, { "gainA" }, { "panA" }, { "muteA" }, { "bypassA" },
     { "gainB" }, { "panB" }, { "muteB" }, { "bypassB" },
     { "inputGain", true }, { "gateEnabled", true }, { "gateThreshold", true },
-    { "gateAttack", true }, { "gateRelease", true }, { "gateHysteresis", true }, { "outputGain", true }
+    { "gateAttack", true }, { "gateRelease", true }, { "gateHysteresis", true }, { "outputGain", true },
+    { "namCalibration", true }
 };
 
 bool validNumbers(const ValueTree& data)

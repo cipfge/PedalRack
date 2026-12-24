@@ -20,11 +20,23 @@ Click **Tuner** to tune one string at a time. It listens to the left input befor
 
 Switch to **Stereo** to process the left and right inputs separately. Each lane has its own level, pan, mute and bypass controls. **Copy A to B** gives you the same starting point on both sides.
 
+## NAM levels
+
+**Input calibration** adjusts the signal entering each NAM block that has input level metadata. Set the interface reference to the input level in dBu that reaches 0 dBFS at your current gain setting.
+
+Choose an **Output mode** for each capture independently of input calibration.
+
+- **Raw** leaves the model output unchanged. This is the default for new blocks.
+- **Calibrated** uses the capture's output level in dBu and your interface reference.
+- **Normalized** applies a fixed trim based on the capture's loudness metadata and a -18 dB target. It can raise the output considerably.
+
+Trims are limited to ±24 dB. Modes requiring missing metadata are disabled. If a replacement capture lacks the selected metadata, the output stays raw.
+
 ## Presets
 
 Select a pedal and click **Effect presets** to save or load your own settings. Loading a preset changes only that pedal's controls. NAM Capture and Cabinet IR use their own file selectors.
 
-**Rack presets** save both chains, input gain, noise gate settings, master output gain, stereo routing and lane controls. NAM and IR files stay on disk, so keep them in their original locations. Calibration and tuner pitch stay as they are. Older presets leave the input gain, gate and master output unchanged until you save them again.
+**Rack presets** save both chains, input gain, noise gate settings, master output gain, stereo routing, lane controls, the NAM input calibration switch and each capture's output mode. NAM and IR files stay on disk, so keep them in their original locations. The interface dBu reference and tuner pitch stay as they are. Older presets leave the input gain, gate and master output unchanged if those settings are absent.
 
 Choose **Save as...** to write a `.prpreset` file. Presets in the suggested folder appear in the menu. Use **Load file...** for presets saved elsewhere. **Restore previous rack** switches back to the rack you had before the last load while the editor is open.
 

@@ -4,17 +4,25 @@
 #include <filesystem>
 #include <optional>
 
+enum class NamOutput { raw, calibrated, normalized };
+using NamOutputControl = std::atomic<NamOutput>;
+static_assert(NamOutputControl::is_always_lock_free);
+
 struct NamLevels
 {
-    std::optional<float> input, output;
+    std::optional<float> input, output, loudness;
     // dBu at digital full scale. Convert into the capture's reference and back.
     float inputTrim(float reference) const noexcept
     {
         return input ? std::clamp(reference - *input, -24.0f, 24.0f) : 0.0f;
     }
-    float outputTrim(float reference) const noexcept
+    float outputTrim(float reference, NamOutput mode = NamOutput::calibrated) const noexcept
     {
-        return output ? std::clamp(*output - reference, -24.0f, 24.0f) : 0.0f;
+        if (mode == NamOutput::calibrated && output)
+            return std::clamp(*output - reference, -24.0f, 24.0f);
+        if (mode == NamOutput::normalized && loudness)
+            return std::clamp(-18.0f - *loudness, -24.0f, 24.0f);
+        return 0.0f;
     }
 };
 
@@ -23,6 +31,7 @@ struct NamCalibration
 {
     const std::atomic<float>* enabled = nullptr;
     const std::atomic<float>* input = nullptr;
+    std::shared_ptr<NamOutputControl> mode {};
 };
 
 class NamBlock final : public ProcessingBlock

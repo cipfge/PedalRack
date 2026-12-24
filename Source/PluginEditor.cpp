@@ -174,7 +174,8 @@ private:
     std::shared_ptr<EQControls> eq;
     std::array<Slider, EQControls::keys.size()> eqSliders;
     std::array<Slider, 3> pedalSliders;
-    ToggleButton calibrate { "NAM calibration" };
+    ToggleButton calibrate { "Input calibration" };
+    ComboBox outputMode;
     Slider interfaceInput;
     std::vector<Rack::Item> rows;
     Image amp, cabinet;
@@ -514,6 +515,23 @@ PluginEditor::View::View(PluginProcessor& p, Theme style)
     interfaceInput.setTextBoxStyle(Slider::TextBoxLeft, false, 128, 34);
     interfaceInput.setTextValueSuffix(" dBu");
     interfaceInput.setBounds(calibrationX + 362, 450, 128, 34);
+    addChildComponent(outputMode);
+    outputMode.setName("NAM output mode");
+    outputMode.addItemList({ "Raw", "Calibrated", "Normalized" }, 1);
+    outputMode.setBounds(calibrationX + 285, 542, 205, 34);
+    outputMode.setColour(ComboBox::backgroundColourId, Colour(0xff202224));
+    outputMode.setColour(ComboBox::outlineColourId, RackLook::line);
+    outputMode.onChange = [this]
+    {
+        const int i = index();
+        const int mode = outputMode.getSelectedItemIndex();
+        if (i >= 0 && mode >= 0)
+            if (auto control = rows[static_cast<size_t>(i)].outputMode)
+            {
+                control->store(static_cast<NamOutput>(mode));
+                changed();
+            }
+    };
     theme.setName("Theme");
     theme.addItem("Classic", 1);
     theme.addItem("Minimalistic", 2);
@@ -741,10 +759,17 @@ void PluginEditor::View::refresh()
     pedalSliders[2].setDoubleClickReturnValue(true, chorus ? 4.0 : 5.0);
     const bool nam = row && row->type == Rack::Type::nam;
     calibrate.setVisible(nam);
-    const bool hasCalibration = nam && (row->levels.input || row->levels.output);
+    const bool hasCalibration = nam && row->levels.input.has_value();
     calibrate.setEnabled(hasCalibration);
     calibrate.setAlpha(hasCalibration ? 1.0f : 0.4f);
     interfaceInput.setVisible(nam);
+    outputMode.setVisible(nam);
+    if (nam)
+    {
+        outputMode.setItemEnabled(2, row->levels.output.has_value());
+        outputMode.setItemEnabled(3, row->levels.loudness.has_value());
+        outputMode.setSelectedItemIndex(static_cast<int>(row->outputMode->load()), dontSendNotification);
+    }
     const bool fuzz = row && row->type == Rack::Type::fuzz;
     fuzzBuffer.setVisible(fuzz);
     fuzzBuffer.setToggleState(fuzz && pedal->buffered.load(), dontSendNotification);
@@ -1233,27 +1258,30 @@ void PluginEditor::View::drawPanel(Graphics& g)
 
         Graphics::ScopedSaveState save(g);
         g.setOrigin(calibrationX, 0);
-        const auto& refs = rows[static_cast<size_t>(index())].levels;
-        const bool on = calibrate.getToggleState();
-        text(g, calibrate.isEnabled() ? "All NAM blocks" : "No calibration metadata",
+        const auto& item = rows[static_cast<size_t>(index())];
+        const auto& refs = item.levels;
+        const auto dbu = static_cast<float>(interfaceInput.getValue());
+        const bool on = calibrate.getToggleState() && refs.input.has_value();
+        text(g, refs.input ? "All NAM blocks" : "No input metadata",
              { 268, 406, 220, 36 }, 15, RackLook::muted, Justification::centredRight);
         text(g, "Interface input level at 0 dBFS", { 32, 450, 310, 34 }, 16,
              Colours::white, Justification::centredLeft);
-        text(g, "Capture", { 190, 493, 118, 29 }, 15, RackLook::muted);
-        text(g, "Trim", { 362, 493, 128, 29 }, 15, RackLook::muted);
-        const auto dbu = static_cast<float>(interfaceInput.getValue());
-        for (int i = 0; i < 2; ++i)
-        {
-            const int y = 520 + i * 34;
-            const auto value = i == 0 ? refs.input : refs.output;
-            const float trim = i == 0 ? refs.inputTrim(dbu) : refs.outputTrim(dbu);
-            text(g, i == 0 ? "Input" : "Output", { 32, y, 100, 34 }, 16, Colours::white, Justification::centredLeft);
-            text(g, value ? String(*value, 1) + " dBu" : String("N/A"), { 190, y, 118, 34 }, 16);
-            text(g, on && value ? Decibels::toString(trim, 1) : String("Off"),
-                 { 362, y, 128, 34 }, 16, on && value ? look.accent() : RackLook::muted);
-        }
-        text(g, "Missing capture levels are left unadjusted. Limit +/-24 dB.",
-             { 32, 594, 465, 33 }, 15, RackLook::muted, Justification::centredLeft, Font::plain);
+        text(g, refs.input ? "Capture input  " + String(*refs.input, 1) + " dBu" : "Capture input unavailable",
+             { 32, 488, 260, 30 }, 15, RackLook::muted, Justification::centredLeft);
+        text(g, on ? "Trim  " + Decibels::toString(refs.inputTrim(dbu), 1) : "Trim off",
+             { 300, 488, 190, 30 }, 15, on ? look.accent() : RackLook::muted, Justification::centredRight);
+        g.setColour(RackLook::line);
+        g.drawHorizontalLine(529, 32, 490);
+        text(g, "Output mode", { 32, 542, 225, 34 }, 17, Colours::white, Justification::centredLeft);
+        const auto mode = item.outputMode->load();
+        const bool normalized = mode == NamOutput::normalized;
+        const auto value = normalized ? refs.loudness : refs.output;
+        const auto label = normalized ? "Loudness  " : "Capture output  ";
+        text(g, String(label) + (value ? String(*value, 1) + (normalized ? " dB" : " dBu") : "N/A"),
+             { 32, 584, 245, 32 }, 15, RackLook::muted, Justification::centredLeft);
+        const bool adjusted = mode != NamOutput::raw && value.has_value();
+        text(g, adjusted ? "Trim  " + Decibels::toString(refs.outputTrim(dbu, mode), 1) : "Raw output",
+             { 280, 584, 210, 32 }, 15, adjusted ? look.accent() : RackLook::muted, Justification::centredRight);
     }
 }
 
