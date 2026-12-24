@@ -329,7 +329,7 @@ void Rack::loadNext(std::unique_lock<std::mutex>& lock, Slot& source)
     {
         model = std::make_unique<NamBlock>(
             std::filesystem::path(item.file.getFullPathName().toWideCharPointer()), item.lite,
-            NamCalibration { item.inputCalibration, interfaceInput, item.outputMode });
+            NamCalibration { item.inputCalibration, interfaceInput, item.outputMode }, item.namEQ);
         model->setBypassed(item.bypass);
         model->prepare(config);
         if (model->status()->load() == NamBlock::Status::failed)
@@ -497,6 +497,9 @@ juce::ValueTree Rack::encode(const Slot& slot)
             node.setProperty("pedalCapture", true, nullptr);
         node.setProperty("inputCalibration", item.inputCalibration->load(), nullptr);
         node.setProperty("outputMode", static_cast<int>(item.outputMode->load()), nullptr);
+        node.setProperty("eqEnabled", item.namEQ->enabled.load(), nullptr);
+        for (size_t i = 0; i < NamEQControls::keys.size(); ++i)
+            node.setProperty(NamEQControls::keys[i], item.namEQ->knobs[i].load(), nullptr);
     }
     return node;
 }
@@ -543,6 +546,11 @@ Rack::Slot Rack::decode(const juce::ValueTree& node) const
         item.inputCalibration = std::make_shared<std::atomic<bool>>(static_cast<bool>(node["inputCalibration"]));
         const int mode = node.getProperty("outputMode", 0);
         item.outputMode = std::make_shared<NamOutputControl>(static_cast<NamOutput>(mode));
+        item.namEQ = std::make_shared<NamEQControls>();
+        item.namEQ->enabled = static_cast<bool>(node["eqEnabled"]);
+        for (size_t i = 0; i < NamEQControls::keys.size(); ++i)
+            if (node.hasProperty(NamEQControls::keys[i]))
+                item.namEQ->knobs[i] = bounded(node, NamEQControls::keys[i], 0, 10);
     }
     if (registration->create)
         slot.entry = registration->create(item);
@@ -649,7 +657,7 @@ juce::Result Rack::stage(const juce::ValueTree& tree, Staged& next) const
                 else
                     attachModel(slot, std::make_unique<NamBlock>(
                         std::filesystem::path(item.file.getFullPathName().toWideCharPointer()), item.lite,
-                        NamCalibration { item.inputCalibration, interfaceInput, item.outputMode }));
+                        NamCalibration { item.inputCalibration, interfaceInput, item.outputMode }, item.namEQ));
             }
             if (auto* block = slot.entry.incoming.get())
             {

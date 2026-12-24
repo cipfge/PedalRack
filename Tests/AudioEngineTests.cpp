@@ -93,6 +93,7 @@ public:
         pedals();
         compression();
         graphicEQ();
+        namEQ();
         reverb();
         fuzz();
         chorus();
@@ -638,6 +639,67 @@ private:
         const auto rows = rack.items();
         expect(rows.size() == 2 && rows.front().delay->mix == 0 && rows.back().delay->mix == 5
                && rows.back().delay->mod && rows.back().delay->regen == 7 && rows.back().delay->timeMs == 234);
+    }
+
+    void namEQ()
+    {
+        beginTest("NAM tone stack is flat at noon and each band shapes the wet signal");
+        for (double rate : { 44100., 48000., 88200., 96000. })
+        {
+            NamEQ tone;
+            NamEQControls controls;
+            controls.enabled = true;
+            constexpr int length = 8192;
+            Buffer audio(2, length);
+            const auto response = [&](double hz)
+            {
+                audio.clear();
+                for (int n = 0; n < length; ++n)
+                    audio.setSample(0, n, static_cast<float>(0.01 * std::sin(juce::MathConstants<double>::twoPi * hz * n / rate)));
+                const auto rms = audio.getRMSLevel(0, length / 2, length / 2);
+                tone.prepare(rate, controls);
+                tone.process(ProcessingBlock::Audio(audio), controls);
+                expect(audio.getMagnitude(1, 0, length) == 0);
+                return juce::Decibels::gainToDecibels(audio.getRMSLevel(0, length / 2, length / 2) / rms);
+            };
+            expect(response(425) == 0);
+            constexpr std::array frequencies { 30., 425., 12000. };
+            constexpr std::array ranges { 20.f, 15.f, 10.f };
+            for (size_t i = 0; i < ranges.size(); ++i)
+            {
+                for (float sign : { -1.f, 1.f })
+                {
+                    controls.knobs[i] = 5 + sign * 5;
+                    expectWithinAbsoluteError(response(frequencies[i]), sign * ranges[i], 0.6f);
+                }
+                controls.knobs[i] = 5;
+            }
+        }
+
+        beginTest("NAM EQ follows the model and returns to dry model output when disabled");
+        NamBlock plain("lstm.nam"), shaped("lstm.nam");
+        shaped.eq->knobs[1] = 9;
+        shaped.eq->enabled = true;
+        plain.prepare({ 48000, 128, 2 });
+        shaped.prepare({ 48000, 128, 2 });
+        NamEQ reference;
+        reference.prepare(48000, *shaped.eq);
+        Buffer a(2, 128), b(2, 128);
+        for (int i = 0; i < 32; ++i)
+        {
+            if (i == 16) shaped.eq->enabled = false;
+            for (int n = 0; n < 128; ++n)
+                a.setSample(0, n, 0.1f * std::sin(0.0556f * (128 * i + n)));
+            a.clear(1, 0, 128);
+            b.makeCopyOf(a);
+            plain.process(ProcessingBlock::Audio(a));
+            shaped.process(ProcessingBlock::Audio(b));
+            if (i < 30)
+                reference.process(ProcessingBlock::Audio(a), *shaped.eq);
+            for (int ch = 0; ch < 2; ++ch)
+                b.addFrom(ch, 0, a, ch, 0, 128, -1.f);
+            expect(b.getMagnitude(0, 128) < 0.00001f);
+        }
     }
 
     void graphicEQ()
@@ -1535,6 +1597,10 @@ private:
         const auto key = rack.add(Rack::Type::nam, false, Rack::NamStyle::pedal);
         processor.rackB.add(Rack::Type::nam);
         expect(processor.rackB.items().front().namStyle == Rack::NamStyle::amp);
+        auto tone = rack.items().front().namEQ;
+        expect(!tone->enabled && tone->knobs[1] == 5);
+        tone->enabled = true;
+        tone->knobs[1] = 7.5f;
         auto control = rack.items().front().outputMode;
         expect(control->load() == NamOutput::raw);
         control->store(NamOutput::normalized);
@@ -1544,6 +1610,8 @@ private:
         rack.duplicate(key);
         expect(rack.items().back().inputCalibration->load());
         expect(rack.items().back().namStyle == Rack::NamStyle::pedal);
+        tone->knobs[1] = 3.f;
+        expect(rack.items().back().namEQ->knobs[1] == 7.5f);
         rack.items().back().inputCalibration->store(false);
         expect(inputCalibration->load());
         expect(rack.items().back().outputMode->load() == NamOutput::normalized);
@@ -1559,6 +1627,8 @@ private:
         expect(Presets::recall(processor, preset).wasOk());
         expect(rack.items().front().inputCalibration->load());
         expect(rack.items().front().namStyle == Rack::NamStyle::pedal);
+        expect(rack.items().front().namEQ->enabled && rack.items().front().namEQ->knobs[1] == 3.f);
+        expect(rack.items().back().namEQ->knobs[1] == 7.5f);
         expect(processor.rackB.items().front().namStyle == Rack::NamStyle::amp);
         expect(!rack.items().back().inputCalibration->load());
         juce::MemoryBlock session;
@@ -1568,6 +1638,7 @@ private:
         expect(restored.rack.items().front().inputCalibration->load());
         expect(!restored.rack.items().back().inputCalibration->load());
         expect(restored.rack.items().back().namStyle == Rack::NamStyle::pedal);
+        expect(restored.rack.items().front().namEQ->enabled && restored.rack.items().front().namEQ->knobs[1] == 3.f);
         expect(restored.rackB.items().front().namStyle == Rack::NamStyle::amp);
         expectWithinAbsoluteError(processor.parameters.getRawParameterValue("interfaceInput")->load(), 16.f, 0.001f);
         expect(rack.items().front().outputMode->load() == NamOutput::calibrated);
@@ -1590,11 +1661,15 @@ private:
         legacy.setProperty("namCalibration", 1, nullptr);
         for (auto node : legacy.getChild(0))
         {
+            node.removeProperty("eqEnabled", nullptr);
+            for (auto keyName : NamEQControls::keys)
+                node.removeProperty(keyName, nullptr);
             node.removeProperty("inputCalibration", nullptr);
             node.removeProperty("outputMode", nullptr);
         }
         expect(Presets::recall(processor, legacy).wasOk());
         expect(rack.items().front().inputCalibration->load() && rack.items().back().inputCalibration->load());
+        expect(!rack.items().front().namEQ->enabled && rack.items().front().namEQ->knobs[1] == 5.f);
         expect(rack.items().back().outputMode->load() == NamOutput::calibrated);
         auto invalid = preset.createCopy();
         invalid.getChild(0).getChild(0).setProperty("outputMode", 9, nullptr);

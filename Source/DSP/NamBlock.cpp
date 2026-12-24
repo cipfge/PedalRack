@@ -52,6 +52,7 @@ struct NamBlock::Model
 
 struct NamBlock::Render
 {
+    NamEQ tone;
     std::vector<std::unique_ptr<nam::DSP>> channels;
     std::unique_ptr<RateConverter> converter;
     juce::AudioBuffer<float> output, wet, delayLine;
@@ -71,13 +72,15 @@ struct NamBlock::Render
     int position = 0;
 };
 
-NamBlock::NamBlock(const std::filesystem::path& path, bool useLite, NamCalibration refs)
-    : NamBlock(std::make_shared<Model>(path), juce::String(path.filename().wstring().c_str()).toStdString(), useLite, refs)
+NamBlock::NamBlock(const std::filesystem::path& path, bool useLite, NamCalibration refs,
+                   std::shared_ptr<NamEQControls> controls)
+    : NamBlock(std::make_shared<Model>(path), juce::String(path.filename().wstring().c_str()).toStdString(), useLite, refs, std::move(controls))
 {
 }
 
-NamBlock::NamBlock(std::shared_ptr<const Model> source, std::string label, bool useLite, NamCalibration refs)
-    : model(std::move(source)), name(std::move(label)), lite(useLite && model->a2), calibration(refs)
+NamBlock::NamBlock(std::shared_ptr<const Model> source, std::string label, bool useLite, NamCalibration refs,
+                   std::shared_ptr<NamEQControls> controls)
+    : eq(std::move(controls)), model(std::move(source)), name(std::move(label)), lite(useLite && model->a2), calibration(refs)
 {
 }
 
@@ -96,7 +99,11 @@ std::unique_ptr<ProcessingBlock> NamBlock::duplicate() const
         copy.enabled = std::make_shared<std::atomic<bool>>(copy.enabled->load());
     if (copy.mode)
         copy.mode = std::make_shared<NamOutputControl>(copy.mode->load());
-    return std::unique_ptr<ProcessingBlock>(new NamBlock(model, name, lite, copy));
+    auto result = std::unique_ptr<NamBlock>(new NamBlock(model, name, lite, copy, std::make_shared<NamEQControls>()));
+    result->eq->enabled = eq->enabled.load();
+    for (size_t i = 0; i < eq->knobs.size(); ++i)
+        result->eq->knobs[i] = eq->knobs[i].load();
+    return result;
 }
 
 void NamBlock::prepare(const Spec& spec)
@@ -109,6 +116,7 @@ void NamBlock::prepare(const Spec& spec)
         const int channels = static_cast<int>(spec.numChannels);
         int size = static_cast<int>(spec.maximumBlockSize);
         prepared->calibrated.setSize(channels, size);
+        prepared->tone.prepare(spec.sampleRate, *eq);
         prepared->updateGains(calibration, model->levels);
         prepared->inputGain.reset(spec.sampleRate, 0.020);
         prepared->outputGain.reset(spec.sampleRate, 0.020);
@@ -155,6 +163,7 @@ void NamBlock::reset() noexcept
         return;
     if (render->converter)
         render->converter->reset();
+    render->tone.reset(*eq);
     render->delayLine.clear();
     render->position = 0;
     render->mix.setCurrentAndTargetValue(isBypassed() ? 0.0f : 1.0f);
@@ -206,6 +215,8 @@ void NamBlock::process(Audio audio) noexcept
             r.converter->toHost(Audio(r.output).getSubBlock(0, input.getNumSamples()), wet);
     }
 
+    if (valid)
+        r.tone.process(wet, *eq);
     if (valid && (r.outputGain.isSmoothing() || r.outputGain.getCurrentValue() != 1.0f))
         wet.multiplyBy(r.outputGain);
 

@@ -34,6 +34,7 @@ public:
         NamLevels levels;
         std::shared_ptr<std::atomic<bool>> inputCalibration;
         std::shared_ptr<NamOutputControl> outputMode;
+        std::shared_ptr<NamEQControls> namEQ;
         std::shared_ptr<IRControls> ir;
         std::shared_ptr<DriveControls> pedal;
         std::shared_ptr<CompressorControls> compressor;

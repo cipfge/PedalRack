@@ -1,6 +1,6 @@
 #pragma once
 
-#include "../Engine/ProcessingBlock.h"
+#include "NamEQ.h"
 #include <filesystem>
 #include <optional>
 
@@ -41,7 +41,9 @@ public:
     using Indicator = std::atomic<Status>;
     static_assert(Indicator::is_always_lock_free);
 
-    explicit NamBlock(const std::filesystem::path&, bool lite = false, NamCalibration = {});
+    explicit NamBlock(const std::filesystem::path&, bool lite = false, NamCalibration = {},
+                      std::shared_ptr<NamEQControls> = std::make_shared<NamEQControls>());
+    const std::shared_ptr<NamEQControls> eq;
     NamLevels levels() const noexcept;
     bool supportsA2() const noexcept;
     ~NamBlock() override;
@@ -59,7 +61,7 @@ public:
 
 private:
     struct Model;
-    NamBlock(std::shared_ptr<const Model>, std::string, bool, NamCalibration);
+    NamBlock(std::shared_ptr<const Model>, std::string, bool, NamCalibration, std::shared_ptr<NamEQControls>);
     struct Render;
     const std::shared_ptr<const Model> model;
     const std::string name;

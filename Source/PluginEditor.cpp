@@ -190,6 +190,9 @@ private:
     std::array<Slider, 3> pedalSliders;
     ToggleButton calibrate { "Input calibration" };
     ComboBox outputMode;
+    ToggleButton namEQSwitch { "EQ" };
+    std::array<Slider, 3> namEQKnobs;
+    std::shared_ptr<NamEQControls> namEQ;
     Slider interfaceInput;
     std::vector<Rack::Item> rows;
     Image amp, cabinet;
@@ -520,6 +523,36 @@ PluginEditor::View::View(PluginProcessor& p, Theme style)
             changed();
         };
     }
+    addChildComponent(namEQSwitch);
+    namEQSwitch.setBounds(280, 474, 104, 32);
+    namEQSwitch.onClick = [this]
+    {
+        if (namEQ)
+        {
+            namEQ->enabled = namEQSwitch.getToggleState();
+            changed();
+        }
+    };
+    for (size_t i = 0; i < namEQKnobs.size(); ++i)
+    {
+        auto& slider = namEQKnobs[i];
+        addChildComponent(slider);
+        knob(slider);
+        slider.setName(NamEQControls::keys[i]);
+        slider.setRange(0, 10, 0.1);
+        slider.setNumDecimalPlacesToDisplay(1);
+        slider.setDoubleClickReturnValue(true, 5);
+        slider.setTextBoxStyle(Slider::TextBoxBelow, false, 60, 22);
+        slider.setBounds(278 + static_cast<int>(i) * 98, 531, 90, 106);
+        slider.onValueChange = [this, i]
+        {
+            if (namEQ)
+            {
+                namEQ->knobs[i] = static_cast<float>(namEQKnobs[i].getValue());
+                changed();
+            }
+        };
+    }
     addChildComponent(calibrate);
     calibrate.onClick = [this]
     {
@@ -783,6 +816,19 @@ void PluginEditor::View::refresh()
     pedalSliders[0].setDoubleClickReturnValue(true, reverb ? 3.0 : (compressor || chorus) ? 5.0 : 3.5);
     pedalSliders[2].setDoubleClickReturnValue(true, chorus ? 4.0 : 5.0);
     const bool nam = row && row->type == Rack::Type::nam;
+    namEQ = nam ? row->namEQ : nullptr;
+    namEQSwitch.setVisible(nam);
+    const bool eqOn = namEQ && namEQ->enabled.load();
+    namEQSwitch.setToggleState(eqOn, dontSendNotification);
+    for (size_t band = 0; band < namEQKnobs.size(); ++band)
+    {
+        auto& slider = namEQKnobs[band];
+        slider.setVisible(nam);
+        slider.setEnabled(eqOn);
+        slider.setAlpha(eqOn ? 1.f : 0.65f);
+        if (namEQ && !slider.isMouseButtonDown())
+            slider.setValue(namEQ->knobs[band].load(), dontSendNotification);
+    }
     calibrate.setVisible(nam);
     const bool hasCalibration = nam && row->levels.input.has_value();
     calibrate.setEnabled(hasCalibration);
@@ -843,7 +889,7 @@ void PluginEditor::View::refresh()
     lite.setVisible(row && row->a2);
     lite.setEnabled(row && !row->loading);
     lite.setToggleState(row && row->lite, dontSendNotification);
-    lite.setBounds(284, 558, 210, 38);
+    lite.setBounds(395, 474, 175, 32);
     gate.setVisible(selected == inputKey);
     for (size_t n = 0; n < sliders.size(); ++n)
         sliders[n].setVisible(n == 5 ? selected == outputKey : selected == inputKey);
@@ -860,10 +906,10 @@ void PluginEditor::View::refresh()
     if (row && !row->isPedal())
     {
         const auto filename = row->file.getFileName();
-        load.setBounds(ir ? 270 : 280, 453, ir ? 270 : 285, 44);
+        load.setBounds(ir ? 270 : 280, ir ? 453 : 405, ir ? 270 : 285, ir ? 44 : 38);
         load.setButtonText(filename.isEmpty() ? (ir ? "Load WAV..." : "Load NAM...") : filename);
         load.setTooltip(row->file.getFullPathName());
-        info.setBounds(ir ? 270 : 280, 501, ir ? 276 : 285, 53);
+        info.setBounds(ir ? 270 : 280, ir ? 501 : 443, ir ? 276 : 285, ir ? 53 : 30);
         auto detail = row->status;
         if (ir && filename.isNotEmpty() && detail.startsWith(filename + " | "))
             detail = detail.substring(filename.length() + 3);
@@ -1277,10 +1323,10 @@ void PluginEditor::View::drawPanel(Graphics& g)
             RackLook::drawModule(g, { 34, 458, 202, 124 }, false, RackLook::muted);
         else
             g.drawImageWithin(amp, 16, 412, 239, 215, RectanglePlacement::centred);
-        text(g, "NEURAL AMP MODELER", { 285, 415, 275, 30 }, 15, RackLook::muted, Justification::centredLeft);
-        if (!lite.isVisible())
-            text(g, "Mono model  /  Independent stereo", { 285, 562, 280, 30 }, 15,
-                 RackLook::muted, Justification::centredLeft, Font::plain);
+        constexpr std::array labels { "Bass", "Middle", "Treble" };
+        for (size_t i = 0; i < labels.size(); ++i)
+            text(g, labels[i], namEQKnobs[i].getBounds().withY(508).withHeight(24), 15,
+                 namEQSwitch.getToggleState() ? Colours::white : RackLook::muted);
         g.setColour(RackLook::line);
         g.drawVerticalLine(calibrationX, 415, 627);
 

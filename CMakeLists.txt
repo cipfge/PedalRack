@@ -91,6 +91,8 @@ target_sources(PedalRack PRIVATE
     Source/DSP/RateConverter.cpp
     Source/DSP/NamBlock.cpp
     Source/DSP/NamBlock.h
+    Source/DSP/NamEQ.cpp
+    Source/DSP/NamEQ.h
     Source/DSP/InputBlock.cpp
     Source/DSP/InputBlock.h
     Source/DSP/OutputBlock.cpp
