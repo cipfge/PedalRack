@@ -43,6 +43,12 @@ Choose an **Output mode** for each capture independently of input calibration.
 
 Trims are limited to ±24 dB. Modes requiring missing metadata are disabled. If a replacement capture lacks the selected metadata, the output stays raw.
 
+## Cabinet IR
+
+Use the arrows beside the filename to audition WAVs in the same folder. The list wraps at either end. If a WAV fails to load, the previous cabinet keeps playing.
+
+Low Cut and High Cut each offer 6, 12, 18 or 24 dB/octave. The default is 12. **Invert polarity** flips the sign of the cabinet signal. **Full length** keeps the entire recording. Choose 1024, 2048 or 4096 to use only the first part of a longer WAV, counted in source samples before resampling. Rack presets and host sessions remember these settings.
+
 ## Presets
 
 Select a pedal and click **Effect presets** to save or load your own settings. Loading a preset changes only that pedal's controls. NAM captures and Cabinet IR use their own file selectors.

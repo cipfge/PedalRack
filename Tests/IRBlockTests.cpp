@@ -72,6 +72,7 @@ public:
         changes(mono.getFile(), invalid.getFile());
         replacement(mono.getFile());
         filters(mono.getFile());
+        cabinetOptions();
         dualChain(mono.getFile());
         beginTest("New cabinet defaults and recall of disabled filters");
         {
@@ -305,6 +306,55 @@ private:
         expectWithinAbsoluteError(level.load(), 0.25f, 0.00001f);
     }
 
+    void cabinetOptions()
+    {
+        beginTest("Cabinet browsing wraps, skips non-WAVs and continues after errors");
+        juce::TemporaryFile directory;
+        const auto folder = directory.getFile();
+        expect(folder.createDirectory().wasOk());
+        const auto first = folder.getChildFile("Cab 1.wav");
+        const auto broken = folder.getChildFile("Cab 2.wav");
+        const auto last = folder.getChildFile("Cab 10.wav");
+        Buffer taps(1, 5000);
+        taps.clear();
+        taps.setSample(0, 0, 0.5f);
+        taps.setSample(0, 1024, 0.25f);
+        expect(writeWave(first, taps));
+        expect(broken.replaceWithText("bad"));
+        expect(folder.getChildFile("Cab 3.txt").replaceWithText("notes"));
+        expect(first.copyFileTo(last));
+        IRBlock block;
+        block.prepare({ 48000, 64, 1 });
+        load(block, first);
+        auto& control = *block.controls;
+        expect(control.adjacentFile(-1) == last && control.adjacentFile(1) == broken);
+        control.load(broken);
+        expect(waitForWorker(control));
+        expect(control.snapshot().file == first && control.adjacentFile(1) == last);
+        load(block, last);
+        expect(control.adjacentFile(1) == first);
+
+        beginTest("Cabinet polarity and length changes preserve the original source");
+        control.inverted = true;
+        for (int length : { 1024, 2048, 4096, 0 })
+        {
+            control.setLength(length);
+            expect(waitForWorker(control));
+            settle(block, 1);
+            expectWithinAbsoluteError(block.tailSeconds(), ((length ? length : 5000) - 1) / 48000., 1.e-8);
+            Buffer b(1, 64);
+            for (int i = 0; i <= 16; ++i)
+            {
+                b.clear();
+                if (i == 0) b.setSample(0, 0, 1.f);
+                block.process(ProcessingBlock::Audio(b));
+                if (i == 0) expectWithinAbsoluteError(b.getSample(0, 0), -0.5f, 0.0001f);
+            }
+            expectWithinAbsoluteError(b.getSample(0, 0), length == 1024 ? 0.f : -0.25f, 0.0001f);
+        }
+        expect(folder.deleteRecursively());
+    }
+
     void filters(const juce::File& mono)
     {
         beginTest("Low and high cut Butterworth responses at cutoff and in stop bands");
@@ -333,6 +383,18 @@ private:
         block.controls->highCut = 2000;
         expectWithinAbsoluteError(amplitude(2000), 0.35355f, 0.005f);
         expect(amplitude(16000) < 0.01f);
+        for (int slope : { 6, 12, 18, 24 })
+        {
+            block.controls->highSlope = slope;
+            block.controls->lowSlope = slope;
+            block.controls->lowCut = 0;
+            block.controls->highCut = 500;
+            const float expected = 0.5f / std::sqrt(1.f + std::pow(2.f, slope / 3.f));
+            expectWithinAbsoluteError(amplitude(1000), expected, 0.003f);
+            block.controls->highCut = 0;
+            block.controls->lowCut = 500;
+            expectWithinAbsoluteError(amplitude(250), expected, 0.003f);
+        }
     }
 
     bool ready(PluginProcessor& processor, size_t count, bool missing = false)
@@ -381,6 +443,10 @@ private:
             controls->gainDb = -3;
             controls->lowCut = 75;
             controls->highCut = 7500;
+            controls->lowSlope = 18;
+            controls->highSlope = 24;
+            controls->inverted = true;
+            controls->setLength(2048);
             controls->normalise(true);
             second = rack.duplicate(first);
             expect(second.isNotEmpty() && first != second);
@@ -410,6 +476,11 @@ private:
         const auto other = rack.duplicate(cabinet);
         expect(ready(restored, 4));
         auto clone = rack.items().back().ir;
+        for (const auto& ir : { rows[2].ir, clone })
+        {
+            expect(ir->lowSlope == 18 && ir->highSlope == 24);
+            expect(ir->inverted && ir->snapshot().length == 2048);
+        }
         clone->gainDb = 5;
         expect(rows[2].ir->gainDb == -3 && other != cabinet);
         expect(rack.bypass(first, true) && rack.bypass(other, true));

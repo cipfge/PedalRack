@@ -4,17 +4,48 @@
 void IRControls::load(const juce::File& file)
 {
     std::scoped_lock lock(mutex);
-    state.file = file;
+    state.file = state.browseFile = file;
     state.readFile = true;
     state.error.clear();
     state.loading = true;
     ++state.generation;
 }
 
+juce::File IRControls::adjacentFile(int direction) const
+{
+    // Keep browsing past a failed WAV even when the previous IR remains audible.
+    const auto file = snapshot().browseFile;
+    if (file == juce::File())
+        return {};
+    auto files = file.getParentDirectory().findChildFiles(juce::File::findFiles, false, "*.wav");
+    if (files.isEmpty())
+        return {};
+    std::sort(files.begin(), files.end(), [](const juce::File& a, const juce::File& b)
+    {
+        return a.getFileName().compareNatural(b.getFileName()) < 0;
+    });
+    const int pos = files.indexOf(file);
+    const int count = files.size();
+    const int target = pos < 0 ? (direction > 0 ? 0 : count - 1) : (pos + direction + count) % count;
+    return files[target] == file ? juce::File() : files[target];
+}
+
 void IRControls::normalise(bool enabled)
 {
     std::scoped_lock lock(mutex);
     state.normalise = enabled;
+    requestRebuild();
+}
+
+void IRControls::setLength(int samples)
+{
+    std::scoped_lock lock(mutex);
+    state.length = samples == 1024 || samples == 2048 || samples == 4096 ? samples : 0;
+    requestRebuild();
+}
+
+void IRControls::requestRebuild()
+{
     if (state.file != juce::File())
     {
         state.loading = true;
@@ -62,10 +93,12 @@ std::shared_ptr<const IRLoader::Source> IRLoader::decode(const juce::File& file)
     return source;
 }
 
-std::unique_ptr<IRLoader::Convolution> IRLoader::build(const Source& source, bool normalise) const
+std::unique_ptr<IRLoader::Convolution> IRLoader::build(const Source& source, bool normalise, int limit) const
 {
     auto dsp = std::make_unique<Convolution>();
-    auto samples = source.samples;
+    juce::AudioBuffer<float> samples(source.samples.getNumChannels(), source.size(limit));
+    for (int ch = 0; ch < samples.getNumChannels(); ++ch)
+        samples.copyFrom(ch, 0, source.samples, ch, 0, samples.getNumSamples());
     if (spec.numChannels == 1 && samples.getNumChannels() == 2)
     {
         samples.addFrom(0, 0, samples, 1, 0, samples.getNumSamples());
@@ -88,8 +121,9 @@ void IRLoader::prime()
     const auto request = controls->snapshot();
     cached = decode(request.file);
     normalised = request.normalise;
+    lengthLimit = request.length;
     completed = request.generation;
-    seconds.store((cached->samples.getNumSamples() - 1) / cached->rate);
+    seconds.store((cached->size(lengthLimit) - 1) / cached->rate);
     controls->state.metadata = cached->metadata;
     controls->state.loading = controls->state.readFile = false;
 }
@@ -106,7 +140,7 @@ void IRLoader::prepare(const ProcessingBlock::Spec& next)
     }
     if (cached)
     {
-        slots[0].dsp = build(*cached, normalised);
+        slots[0].dsp = build(*cached, normalised, lengthLimit);
         slots[0].free.store(false);
         pending.store(0);
     }
@@ -121,6 +155,7 @@ std::unique_ptr<IRLoader> IRLoader::duplicate(std::shared_ptr<IRControls> copy) 
     auto result = std::make_unique<IRLoader>(copy);
     result->cached = cached;
     result->normalised = normalised;
+    result->lengthLimit = lengthLimit;
     result->completed = completed;
     result->seconds.store(seconds.load());
     return result;
@@ -156,16 +191,17 @@ void IRLoader::update()
     try
     {
         auto source = request.readFile || !cached ? decode(request.file) : cached;
-        auto dsp = build(*source, request.normalise);
+        auto dsp = build(*source, request.normalise, request.length);
         std::scoped_lock lock(controls->mutex);
         auto& state = controls->state;
         if (state.generation != request.generation)
             return;
         cached = source;
         normalised = request.normalise;
+        lengthLimit = request.length;
         slots[available].dsp = std::move(dsp);
         slots[available].free.store(false);
-        seconds.store((source->samples.getNumSamples() - 1) / source->rate);
+        seconds.store((source->size(lengthLimit) - 1) / source->rate);
         const int superseded = pending.exchange(available);
         if (superseded >= 0)
             retire(superseded);
@@ -187,6 +223,7 @@ void IRLoader::update()
         {
             state.file = cached->file;
             state.normalise = normalised;
+            state.length = lengthLimit;
         }
         completed = request.generation;
     }

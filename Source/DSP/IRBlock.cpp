@@ -9,25 +9,55 @@ std::unique_ptr<ProcessingBlock> IRBlock::duplicate() const
     copy->controls->gainDb.store(controls->gainDb.load());
     copy->controls->lowCut.store(controls->lowCut.load());
     copy->controls->highCut.store(controls->highCut.load());
+    copy->controls->lowSlope = controls->lowSlope.load();
+    copy->controls->highSlope = controls->highSlope.load();
+    copy->controls->inverted = controls->inverted.load();
     copy->loader = loader->duplicate(copy->controls);
     return copy;
 }
 
-void IRBlock::Cut::prepare(const Spec& spec, bool highPass, float hz)
+void IRBlock::Cut::prepare(const Spec& spec, bool highPass, float hz, int slope)
 {
     maximum = static_cast<float>(spec.sampleRate * 0.49);
-    filter.setType(highPass ? juce::dsp::StateVariableTPTFilterType::highpass
-                            : juce::dsp::StateVariableTPTFilterType::lowpass);
-    filter.prepare(spec);
+    first.setType(highPass ? juce::dsp::FirstOrderTPTFilterType::highpass
+                           : juce::dsp::FirstOrderTPTFilterType::lowpass);
+    first.prepare(spec);
+    // Butterworth pole pairs for orders 2, 3 and 4 (two sections).
+    constexpr std::array q { 0.70710678f, 1.f, 0.5411961f, 1.306563f };
+    for (size_t i = 0; i < sections.size(); ++i)
+    {
+        sections[i].setType(highPass ? juce::dsp::StateVariableTPTFilterType::highpass
+                                     : juce::dsp::StateVariableTPTFilterType::lowpass);
+        sections[i].prepare(spec);
+        sections[i].setResonance(q[i]);
+        weights[i].reset(spec.sampleRate, 0.020);
+        weights[i].setCurrentAndTargetValue(slope == 6 * static_cast<int>(i + 1) ? 1.f : 0.f);
+    }
     frequency.reset(spec.sampleRate, 0.020);
     mix.reset(spec.sampleRate, 0.020);
     frequency.setCurrentAndTargetValue(std::min(maximum, hz > 0 ? hz : (highPass ? 20.0f : 20000.0f)));
-    filter.setCutoffFrequency(frequency.getCurrentValue());
+    cutoff(frequency.getCurrentValue());
     mix.setCurrentAndTargetValue(hz > 0 ? 1.0f : 0.0f);
 }
 
-void IRBlock::Cut::target(float hz)
+void IRBlock::Cut::reset() noexcept
 {
+    first.reset();
+    for (auto& section : sections)
+        section.reset();
+}
+
+void IRBlock::Cut::cutoff(float hz)
+{
+    first.setCutoffFrequency(hz);
+    for (auto& section : sections)
+        section.setCutoffFrequency(hz);
+}
+
+void IRBlock::Cut::target(float hz, int slope)
+{
+    for (size_t i = 0; i < weights.size(); ++i)
+        weights[i].setTargetValue(slope == 6 * static_cast<int>(i + 1) ? 1.f : 0.f);
     if (hz > 0)
         frequency.setTargetValue(std::min(maximum, hz));
     mix.setTargetValue(hz > 0 ? 1.0f : 0.0f);
@@ -36,13 +66,22 @@ void IRBlock::Cut::target(float hz)
 void IRBlock::Cut::advance()
 {
     if (frequency.isSmoothing())
-        filter.setCutoffFrequency(frequency.getNextValue());
+        cutoff(frequency.getNextValue());
+    for (auto& weight : weights)
+        weight.getNextValue();
     amount = mix.getNextValue();
 }
 
 float IRBlock::Cut::apply(int channel, float sample) noexcept
 {
-    return sample + amount * (filter.processSample(channel, sample) - sample);
+    // Keep each order warm so switching slopes crossfades settled responses.
+    const float one = first.processSample(channel, sample);
+    const float two = sections[0].processSample(channel, sample);
+    const float three = sections[1].processSample(channel, one);
+    const float four = sections[3].processSample(channel, sections[2].processSample(channel, sample));
+    const float filtered = weights[0].getCurrentValue() * one + weights[1].getCurrentValue() * two
+                         + weights[2].getCurrentValue() * three + weights[3].getCurrentValue() * four;
+    return sample + amount * (filtered - sample);
 }
 
 void IRBlock::prepare(const Spec& spec)
@@ -54,10 +93,10 @@ void IRBlock::prepare(const Spec& spec)
     previous = -1;
     for (auto* buffer : { &currentBuffer, &previousBuffer })
         buffer->setSize(static_cast<int>(spec.numChannels), static_cast<int>(spec.maximumBlockSize));
-    low.prepare(spec, true, controls->lowCut.load());
-    high.prepare(spec, false, controls->highCut.load());
+    low.prepare(spec, true, controls->lowCut.load(), controls->lowSlope.load());
+    high.prepare(spec, false, controls->highCut.load(), controls->highSlope.load());
     gain.reset(spec.sampleRate, 0.020);
-    gain.setCurrentAndTargetValue(juce::Decibels::decibelsToGain(controls->gainDb.load()));
+    gain.setCurrentAndTargetValue((controls->inverted.load() ? -1.f : 1.f) * juce::Decibels::decibelsToGain(controls->gainDb.load()));
     wet.reset(spec.sampleRate, 0.020);
     wet.setCurrentAndTargetValue(current >= 0 && !isBypassed() ? 1.0f : 0.0f);
     transition.reset(spec.sampleRate, 0.030);
@@ -70,8 +109,8 @@ void IRBlock::reset() noexcept
         loader->get(current).reset();
     if (previous >= 0)
         loader->get(previous).reset();
-    low.filter.reset();
-    high.filter.reset();
+    low.reset();
+    high.reset();
 }
 
 void IRBlock::process(Audio audio) noexcept
@@ -106,10 +145,10 @@ void IRBlock::process(Audio audio) noexcept
     if (previous >= 0)
         render(previous, previousBuffer);
 
-    gain.setTargetValue(juce::Decibels::decibelsToGain(controls->gainDb.load()));
+    gain.setTargetValue((controls->inverted.load() ? -1.f : 1.f) * juce::Decibels::decibelsToGain(controls->gainDb.load()));
     wet.setTargetValue(isBypassed() ? 0.0f : 1.0f);
-    low.target(controls->lowCut.load());
-    high.target(controls->highCut.load());
+    low.target(controls->lowCut.load(), controls->lowSlope.load());
+    high.target(controls->highCut.load(), controls->highSlope.load());
     for (int i = 0; i < static_cast<int>(audio.getNumSamples()); ++i)
     {
         low.advance();

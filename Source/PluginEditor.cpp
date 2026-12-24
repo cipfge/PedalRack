@@ -203,6 +203,9 @@ private:
     }
     ToggleButton calibrate { "Input calibration" };
     ComboBox outputMode;
+    ComboBox irLength, lowSlope, highSlope;
+    ToggleButton invertIR { "Invert polarity" };
+    TextButton previousIR { "<" }, nextIR { ">" };
     ToggleButton namEQSwitch { "EQ" };
     std::array<Slider, 3> namEQKnobs;
     std::shared_ptr<NamEQControls> namEQ;
@@ -340,6 +343,49 @@ PluginEditor::View::View(PluginProcessor& p, Theme style)
     down.onClick = [this] { rack().move(selected, 1); select(selected); changed(); };
     enabled.onClick = [this] { rack().bypass(selected, !enabled.getToggleState()); changed(); };
     lite.onClick = [this] { rack().selectLite(selected, lite.getToggleState()); changed(); };
+    for (auto* button : { &previousIR, &nextIR })
+    {
+        addChildComponent(button);
+        const int direction = button == &previousIR ? -1 : 1;
+        button->setBounds(direction < 0 ? 270 : 506, 453, 34, 44);
+        button->setTooltip(direction < 0 ? "Previous WAV" : "Next WAV");
+        button->onClick = [this, direction]
+        {
+            if (!ir)
+                return;
+            if (rack().load(selected, ir->adjacentFile(direction)))
+                changed();
+        };
+    }
+    addChildComponent(invertIR);
+    invertIR.setBounds(274, 593, 230, 34);
+    invertIR.onClick = [this] { if (ir) ir->inverted = invertIR.getToggleState(); };
+    for (auto* box : { &lowSlope, &highSlope, &irLength })
+    {
+        addChildComponent(box);
+        box->setBounds(box == &lowSlope ? 583 : box == &highSlope ? 753 : 923, 598, 148, 32);
+        box->setColour(ComboBox::backgroundColourId, Colour(0xff202224));
+        box->setColour(ComboBox::outlineColourId, RackLook::line);
+        if (box == &irLength)
+        {
+            box->setName("IR length in source samples");
+            box->addItem("Full length", 1);
+            for (int length : { 1024, 2048, 4096 })
+                box->addItem(String(length) + " samples", length);
+            box->onChange = [this] { if (ir) ir->setLength(irLength.getSelectedId()); };
+        }
+        else
+        {
+            box->setName(box == &lowSlope ? "Low cut slope" : "High cut slope");
+            for (int slope : { 6, 12, 18, 24 })
+                box->addItem(String(slope) + " dB/oct", slope);
+            box->onChange = [this, box]
+            {
+                if (ir)
+                    (box == &lowSlope ? ir->lowSlope : ir->highSlope) = box->getSelectedId();
+            };
+        }
+    }
     normalise.onClick = [this]
     {
         if (ir)
@@ -388,7 +434,7 @@ PluginEditor::View::View(PluginProcessor& p, Theme style)
         auto& slider = irSliders[i];
         addAndMakeVisible(slider);
         knob(slider);
-        slider.setBounds(i == 0 ? 923 : i == 1 ? 583 : 753, 444, 148, 181);
+        slider.setBounds(i == 0 ? 923 : i == 1 ? 583 : 753, 439, 148, 151);
         constexpr std::array defaults { 0.0f, IRControls::defaultLowCut, IRControls::defaultHighCut };
         slider.setDoubleClickReturnValue(true, defaults[i]);
         if (i == 0)
@@ -920,7 +966,22 @@ void PluginEditor::View::refresh()
     enabled.setToggleState(row && !row->bypass, dontSendNotification);
     normalise.setVisible(ir != nullptr);
     normalise.setBounds(274, 560, 185, 36);
-    normalise.setToggleState(ir && ir->snapshot().normalise, dontSendNotification);
+    invertIR.setVisible(ir != nullptr);
+    previousIR.setVisible(ir != nullptr);
+    nextIR.setVisible(ir != nullptr);
+    for (auto* box : { &irLength, &lowSlope, &highSlope })
+        box->setVisible(ir != nullptr);
+    if (ir)
+    {
+        const auto state = ir->snapshot();
+        previousIR.setEnabled(state.file != File());
+        nextIR.setEnabled(state.file != File());
+        normalise.setToggleState(state.normalise, dontSendNotification);
+        invertIR.setToggleState(ir->inverted.load(), dontSendNotification);
+        lowSlope.setSelectedId(ir->lowSlope.load(), dontSendNotification);
+        highSlope.setSelectedId(ir->highSlope.load(), dontSendNotification);
+        irLength.setSelectedId(state.length == 0 ? 1 : state.length, dontSendNotification);
+    }
     lite.setVisible(row && row->a2);
     lite.setEnabled(row && !row->loading);
     lite.setToggleState(row && row->lite, dontSendNotification);
@@ -941,7 +1002,7 @@ void PluginEditor::View::refresh()
     if (row && !row->isPedal())
     {
         const auto filename = row->file.getFileName();
-        load.setBounds(ir ? 270 : 280, ir ? 453 : 405, ir ? 270 : 285, ir ? 44 : 38);
+        load.setBounds(ir ? 309 : 280, ir ? 453 : 405, ir ? 192 : 285, ir ? 44 : 38);
         load.setButtonText(filename.isEmpty() ? (ir ? "Load WAV..." : "Load NAM...") : filename);
         load.setTooltip(row->file.getFullPathName());
         info.setBounds(ir ? 270 : 280, ir ? 501 : 443, ir ? 276 : 285, ir ? 53 : 30);

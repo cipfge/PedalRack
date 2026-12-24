@@ -483,6 +483,10 @@ void applySettings(Item& item, const juce::ValueTree& node)
         const auto high = bounded(node, "high", 0, 20000);
         item.ir->lowCut = low >= 20 ? low : 0;
         item.ir->highCut = high >= 1000 ? high : 0;
+        item.ir->lowSlope = IRControls::validSlope(static_cast<int>(node["lowSlope"]));
+        item.ir->highSlope = IRControls::validSlope(static_cast<int>(node["highSlope"]));
+        item.ir->inverted = static_cast<bool>(node["inverted"]);
+        item.ir->setLength(static_cast<int>(node["irLength"]));
         item.ir->normalise(static_cast<bool>(node["normalize"]));
     }
     else
@@ -505,6 +509,10 @@ juce::ValueTree Rack::encode(const Slot& slot)
     {
         const auto state = item.ir->snapshot();
         node.setProperty("path", state.file.getFullPathName(), nullptr);
+        node.setProperty("lowSlope", item.ir->lowSlope.load(), nullptr);
+        node.setProperty("highSlope", item.ir->highSlope.load(), nullptr);
+        node.setProperty("inverted", item.ir->inverted.load(), nullptr);
+        node.setProperty("irLength", state.length, nullptr);
         node.setProperty("normalize", state.normalise, nullptr);
         node.setProperty("gain", item.ir->gainDb.load(), nullptr);
         node.setProperty("low", item.ir->lowCut.load(), nullptr);

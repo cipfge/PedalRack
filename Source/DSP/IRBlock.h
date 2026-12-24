@@ -20,10 +20,14 @@ public:
 private:
     struct Cut
     {
-        juce::dsp::StateVariableTPTFilter<float> filter;
+        juce::dsp::FirstOrderTPTFilter<float> first;
+        std::array<juce::dsp::StateVariableTPTFilter<float>, 4> sections;
+        std::array<juce::SmoothedValue<float>, 4> weights;
+        void reset() noexcept;
+        void cutoff(float);
         juce::SmoothedValue<float> frequency, mix;
-        void prepare(const Spec&, bool highPass, float hz);
-        void target(float hz);
+        void prepare(const Spec&, bool highPass, float hz, int slope);
+        void target(float hz, int slope);
         void advance();
         float apply(int channel, float sample) noexcept;
         float amount = 0, maximum = 20000;
